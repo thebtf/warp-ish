@@ -79,6 +79,20 @@ try {
         if ($launched[$launched.Count-1] -cne $session) { throw 'Resumed the wrong session' }
     }
     if ($launched.Count -ne 2 -or $launched[0] -eq $launched[1]) { throw 'Pane identity collision' }
+    # Current OMP writes a fixed-width title slot before the session header.
+    # Its title can change independently of the exact conversation we captured.
+    $boundId = [guid]::NewGuid().ToString()
+    $known = @{sessionId=$boundId; transcript=$session}
+    $context = Get-WarpIshOmpContext $profileName
+    foreach ($title in '', 'renamed by the user') {
+        $slot = @{type='title';v=1;title=$title;pad='    '} | ConvertTo-Json -Compress
+        $header = @{type='session';id=$boundId} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllLines($session, @($slot,$header))
+        if ((Get-WarpIshOmpTranscript $context $env:TERM_SESSION_ID $known) -ne $session) {throw 'The named OMP transcript was lost'}
+    }
+    $known.sessionId = [guid]::NewGuid().ToString()
+    try { Get-WarpIshOmpTranscript $context $env:TERM_SESSION_ID $known; throw 'Foreign conversation was accepted' }
+    catch { if ($_.Exception.Message -notlike '*identity changed*') {throw} }
     [IO.File]::WriteAllLines($map, @($root,$session))
     Assert-Refused '*unavailable in this directory*'
     [IO.File]::WriteAllLines($map, @($location,(Join-Path $root 'missing.jsonl'),'fresh'))
