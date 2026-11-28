@@ -6731,7 +6731,6 @@ impl TerminalView {
                     && matches!(size_update.update_reason, SizeUpdateReason::AfterLayout);
                 if metrics_changed || pane_resized {
                     self.screen_resize_feedback.interrupt_series();
-                    self.alt_resize_generation = self.alt_resize_generation.wrapping_add(1);
                 } else if !size_update.pane_size_changed()
                     && size_update.rows_or_columns_changed()
                     && matches!(
