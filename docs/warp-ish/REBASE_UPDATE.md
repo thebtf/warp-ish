@@ -2,6 +2,25 @@
 
 Use the accepted fork commit, its recorded upstream base, and one pinned target from the official Warp remote. Record full commit SHAs and the previous accepted Windows ZIP's SHA256. Resolve the target ref to a commit after fetching. Record the upstream ref or release provenance separately.
 
+## Preview a source update
+
+Run the preview from a checkout containing the maintenance tools. Set `$acceptedFork` to the full, accepted fork SHA. The command fetches the official upstream ref by immutable commit, reads the base and excluded paths from the accepted fork, and prints a JSON receipt. The working tree, index, branches and profile stay available throughout the check.
+
+```powershell
+python script/warp-ish/rehearse-update.py --repo . --fork $acceptedFork --ref refs/heads/master
+python script/warp-ish/rehearse-update.py --repo . --fork $acceptedFork --target $targetUpstream
+```
+
+| Outcome | Meaning |
+| --- | --- |
+| `already_included` | The target commit already belongs to the fork's history. |
+| `unchanged_product_tree` | Every changed upstream path falls under a policy exclusion already absent from the fork, or the upstream trees are identical. The receipt records the existing fork tree. |
+| `review_candidate` | Git produced a clean combined tree and the excluded roots remain absent. Inspect the tree before rebasing and testing. |
+| `needs_adaptation` | A conflict or reintroduced excluded root requires attention. The receipt identifies the paths and exits with code 1. |
+| `error` | An input, network or Git operation failed. The process exits with code 2. |
+
+The second invocation repeats the preview using the saved local target SHA. A preview leaves release tags, version pins, and the upstream ancestry in the published fork untouched. Follow the rehearsal and acceptance below to record a real update. A clean merge-tree preview can still encounter intermediate conflicts when individual commits are rebased.
+
 ## Rehearsal
 
 Open a managed candidate through `nvmd-ai-client task start <task-id> --base <accepted-fork-branch>`. In that checkout, confirm that the task branch points to the pinned accepted fork, the tree is clean, and the old base is an ancestor of both the accepted fork and the target. Keep the published branch, release tag and live profiles out of the rehearsal.
