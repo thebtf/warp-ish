@@ -163,6 +163,41 @@ pub enum PtySpawnError {
     UnsupportedShellStarter(String),
 }
 
+/// Exercise the packaged ConPTY with one known process, independent of shell startup hooks.
+pub fn check_update_shell() -> anyhow::Result<()> {
+    use windows::Win32::System::Threading::GetExitCodeProcess;
+    let (sender, _receiver) = mio_channel::channel();
+    let options = PtyOptions {
+        size: SizeInfo::new_without_font_metrics(24, 80),
+        window_id: None,
+        shell_starter: ShellStarter::Direct(DirectShellStarter::update_probe()),
+        start_dir: None,
+        env_vars: Default::default(),
+        enable_ssh_wrapper: false,
+        reuse_ssh_control_master: false,
+        shell_debug_mode: false,
+        honor_ps1: false,
+        node_version_chip_enabled: false,
+        close_fds: true,
+    };
+    let PtySpawnInfo { result, mut child } = spawn(options, sender)?;
+    let handle = child.process_info.hProcess;
+    let mut exit_code = 0;
+    let exited = unsafe { WaitForSingleObject(handle, 30_000) } == WAIT_OBJECT_0;
+    let passed =
+        exited && unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok() && exit_code == 37;
+    if !exited {
+        let _ = child.kill();
+    }
+    unsafe { result.conpty_api.close(result.pty_handle) };
+    let _ = result.pipe.disconnect();
+    anyhow::ensure!(
+        passed,
+        "The update probe did not receive the expected ConPTY shell exit"
+    );
+    Ok(())
+}
+
 pub(super) fn spawn(
     options: PtyOptions,
     event_loop_tx: mio_channel::Sender<writeable_pty::Message>,

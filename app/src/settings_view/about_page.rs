@@ -4,6 +4,8 @@ use warpui::elements::{
     MainAxisAlignment, MouseStateHandle, ParentElement, Wrap,
 };
 use warpui::ui_components::components::UiComponent;
+#[cfg(windows)]
+use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{AppContext, Entity, TypedActionView, View, ViewContext, ViewHandle};
 
 use super::SettingsSection;
@@ -18,12 +20,16 @@ use crate::workspace::WorkspaceAction;
 
 pub struct AboutPageView {
     page: PageType<Self>,
+    #[cfg(windows)]
+    automatic_updates: Option<bool>,
 }
 
 impl AboutPageView {
     pub fn new(_ctx: &mut ViewContext<AboutPageView>) -> Self {
         AboutPageView {
             page: PageType::new_monolith(AboutPageWidget::default(), None, false),
+            #[cfg(windows)]
+            automatic_updates: crate::windows_update::enabled(),
         }
     }
 }
@@ -31,8 +37,27 @@ impl AboutPageView {
 impl Entity for AboutPageView {
     type Event = SettingsPageEvent;
 }
+#[cfg(not(windows))]
 impl TypedActionView for AboutPageView {
     type Action = ();
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToggleAutomaticUpdates;
+
+#[cfg(windows)]
+impl TypedActionView for AboutPageView {
+    type Action = ToggleAutomaticUpdates;
+    fn handle_action(&mut self, _: &ToggleAutomaticUpdates, ctx: &mut ViewContext<Self>) {
+        if let Some(current) = self.automatic_updates {
+            match crate::windows_update::set_enabled(!current) {
+                Ok(()) => self.automatic_updates = Some(!current),
+                Err(error) => log::warn!("Could not change automatic updates: {error:#}"),
+            }
+            ctx.notify();
+        }
+    }
 }
 
 impl View for AboutPageView {
@@ -48,13 +73,15 @@ impl View for AboutPageView {
 #[derive(Default)]
 struct AboutPageWidget {
     copy_version_button_mouse_state: MouseStateHandle,
+    #[cfg(windows)]
+    automatic_updates_switch: SwitchStateHandle,
 }
 
 impl SettingsWidget for AboutPageWidget {
     type View = AboutPageView;
 
     fn search_terms(&self) -> &str {
-        "about warp version"
+        "about warp version automatic updates"
     }
 
     fn render(
@@ -100,32 +127,49 @@ impl SettingsWidget for AboutPageWidget {
                     .finish(),
             ]);
 
-        Align::new(
-            Flex::column()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(
-                    ConstrainedBox::new(
-                        Image::new(
-                            AssetSource::Bundled { path: image_path },
-                            CacheOption::BySize,
-                        )
-                        .finish(),
+        #[allow(unused_mut)]
+        let mut body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                ConstrainedBox::new(
+                    Image::new(
+                        AssetSource::Bundled { path: image_path },
+                        CacheOption::BySize,
                     )
-                    .with_max_height(100.)
-                    .with_max_width(350.)
                     .finish(),
                 )
-                .with_child(version_row.finish())
+                .with_max_height(100.)
+                .with_max_width(350.)
+                .finish(),
+            )
+            .with_child(version_row.finish())
+            .with_child(
+                ui_builder
+                    .span("Copyright 2026 Warp")
+                    .build()
+                    .with_margin_top(16.)
+                    .finish(),
+            );
+        #[cfg(windows)]
+        if let Some(checked) = _view.automatic_updates {
+            let toggle = ui_builder
+                .switch(self.automatic_updates_switch.clone())
+                .check(checked)
+                .build()
+                .on_click(|ctx, _, _| ctx.dispatch_typed_action(ToggleAutomaticUpdates))
+                .finish();
+            let row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_child(
                     ui_builder
-                        .span("Copyright 2026 Warp")
+                        .span("Install stable updates on startup")
                         .build()
-                        .with_margin_top(16.)
                         .finish(),
                 )
-                .finish(),
-        )
-        .finish()
+                .with_child(Container::new(toggle).with_padding_left(8.).finish());
+            body.add_child(Container::new(row.finish()).with_margin_top(16.).finish());
+        }
+        Align::new(body.finish()).finish()
     }
 }
 

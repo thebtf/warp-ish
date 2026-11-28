@@ -516,6 +516,26 @@ impl From<ShellStarterSource> for ShellStarterSourceOrWslName {
 }
 
 impl DirectShellStarter {
+    #[cfg(windows)]
+    pub(super) fn update_probe() -> Self {
+        Self {
+            shell_type: ShellType::PowerShell,
+            shell_path: warp_util::path::windows::powershell_5_install_path()
+                .join("powershell.exe"),
+            args: [
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 37",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+            session_id: generate_session_id(),
+        }
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub fn new_for_test(shell_type: ShellType, shell_path: PathBuf, args: Vec<OsString>) -> Self {
         Self {

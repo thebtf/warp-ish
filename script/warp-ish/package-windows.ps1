@@ -243,6 +243,14 @@ try {
     $packagedAdapter = Join-Path $stage 'app\warp-ish-mcp.exe'
     [IO.File]::Copy($adapter, $packagedAdapter)
     Assert-RegularFile $packagedAdapter $stage
+    $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $updater = Join-Path $stage 'app\warp-ish-updater.exe'
+    $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'windows-update') -Filter '*.cs' -File |
+        Sort-Object Name | ForEach-Object FullName)
+    $compilerArguments = @('/nologo', '/warnaserror', '/target:winexe', '/platform:x64', '/optimize+',
+        '/reference:System.Security.dll', '/reference:System.Web.Extensions.dll', "/out:$updater") + $sources
+    Invoke-Logged $compiler $compilerArguments
+    Assert-RegularFile $updater $stage
     foreach ($entry in $payloadSources.GetEnumerator()) {
         Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $stage "app\$($entry.Key)")
     }
@@ -258,7 +266,7 @@ try {
     $metadata = Get-Content -LiteralPath (Join-Path $stage 'app\resources\bundled\metadata\version.json') -Raw | ConvertFrom-Json
     if ($metadata.warp_version -ne $Version) { throw 'Resource version mismatch.' }
     $app = Join-Path $stage 'app'
-    $expected = @('warp-ish.exe', 'warp-ish-mcp.exe') + @($payloadSources.Keys) + @('resources\THIRD_PARTY_LICENSES.txt',
+    $expected = @('warp-ish.exe', 'warp-ish-mcp.exe', 'warp-ish-updater.exe') + @($payloadSources.Keys) + @('resources\THIRD_PARTY_LICENSES.txt',
         'resources\settings_schema.json', 'resources\bundled\metadata\version.json')
     $actual = @(Get-ChildItem -LiteralPath $app -File -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($app, $_.FullName) })
     if (Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)) { throw 'Unexpected package payload.' }

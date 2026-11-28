@@ -73,6 +73,8 @@ mod uri;
 mod user_config;
 #[cfg(all(windows, feature = "local_fs"))]
 mod warp_import;
+#[cfg(windows)]
+mod windows_update;
 pub mod util;
 mod view_components;
 mod vim_registers;
@@ -638,9 +640,15 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
             // we only want to run a single instance of Warp at a time.
             Ok(_) => std::process::exit(0),
             // If Warp isn't already running, we're good to go.
-            Err(app_services::windows::StartupArgsForwardingError::NoExistingInstance) => {}
+            Err(app_services::windows::StartupArgsForwardingError::NoExistingInstance) => {
+                if windows_update::on_primary_start() {
+                    return Ok(());
+                }
+            }
             // If we just finished an auto-update, we should continue running.
-            Err(app_services::windows::StartupArgsForwardingError::IgnoredAfterAutoUpdate) => {}
+            Err(app_services::windows::StartupArgsForwardingError::IgnoredAfterAutoUpdate) => {
+                windows_update::arm_probe_deadline();
+            }
             Err(
                 app_services::windows::StartupArgsForwardingError::IgnoredForCrashRecoveryProcess,
             ) => {}
@@ -872,6 +880,8 @@ pub(crate) fn initialize_app(
     // If any part of sqlite initialization fails, we just don't do session restoration (i.e.
     // feature degradation).
     let (sqlite_data, writer_handles) = persistence::initialize(persistence::PersistenceScope::App);
+    #[cfg(all(windows, feature = "local_tty"))]
+    windows_update::finish_private_probe(sqlite_data.is_some() && writer_handles.is_some());
     timer.mark_interval_end("SQLITE_INITIALIZED");
 
     let persistence_writer = PersistenceWriter::new(writer_handles);
