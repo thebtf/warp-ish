@@ -666,6 +666,8 @@ pub enum FeaturesPageAction {
     ToggleNotifications,
     ToggleRestoreSession,
     #[cfg(all(windows, feature = "local_fs"))]
+    ToggleRestoreActiveCliSessions,
+    #[cfg(all(windows, feature = "local_fs"))]
     ImportWarpWorkspace,
     ToggleAutocompleteSymbols,
     ToggleLinuxClipboardSelection,
@@ -998,6 +1000,12 @@ impl TypedActionView for FeaturesPageView {
             ToggleRestoreSession => {
                 GeneralSettings::handle(ctx).update(ctx, |general_settings, ctx| {
                     report_if_error!(general_settings.restore_session.toggle_and_save_value(ctx))
+                })
+            }
+            #[cfg(all(windows, feature = "local_fs"))]
+            ToggleRestoreActiveCliSessions => {
+                GeneralSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.restore_active_cli_sessions.toggle_and_save_value(ctx))
                 })
             }
             #[cfg(all(windows, feature = "local_fs"))]
@@ -2154,6 +2162,10 @@ impl FeaturesPageView {
             .is_supported_on_current_platform()
         {
             general_widgets.push(Box::new(SessionRestorationWidget::default()))
+        }
+        #[cfg(all(windows, feature = "local_fs"))]
+        if local_gui {
+            general_widgets.push(Box::new(RestoreActiveCliWidget::default()));
         }
 
         general_widgets.push(Box::new(SnackbarHeaderWidget::default()));
@@ -3992,6 +4004,32 @@ impl SettingsWidget for ImportWarpWorkspaceWidget {
             appearance,
             button,
             Some("Open Warp Stable’s saved terminal workspace and settings in a new warp-ish profile.".into()),
+        )
+    }
+}
+
+#[cfg(all(windows, feature = "local_fs"))]
+#[derive(Default)]
+struct RestoreActiveCliWidget(SwitchStateHandle);
+
+#[cfg(all(windows, feature = "local_fs"))]
+impl SettingsWidget for RestoreActiveCliWidget {
+    type View = FeaturesPageView;
+
+    fn search_terms(&self) -> &str {
+        "restore resume active CLI OMP PowerShell conversation session"
+    }
+
+    fn render(&self, _: &Self::View, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let switch = appearance.ui_builder().switch(self.0.clone())
+            .check(*GeneralSettings::as_ref(app).restore_active_cli_sessions)
+            .build().on_click(|ctx, _, _| {
+                ctx.dispatch_typed_action(FeaturesPageAction::ToggleRestoreActiveCliSessions);
+            }).finish();
+        render_body_item::<FeaturesPageAction>(
+            "Restore active CLI sessions on startup".into(), None, ToggleState::Enabled,
+            appearance, switch,
+            Some("Reopen active OMP conversations in their restored PowerShell panes.".into()),
         )
     }
 }

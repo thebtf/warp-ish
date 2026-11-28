@@ -1,6 +1,8 @@
 //! File ownership for the opt-in Windows PowerShell OMP restore command.
 //! An ordinary exit removes the running registration. Application shutdown
 //! transfers it before tearing down the PTY, so the shell cannot erase it.
+mod plain;
+pub(crate) use plain::set_enabled;
 use std::{
     ffi::OsString,
     fs,
@@ -36,6 +38,10 @@ pub(crate) fn environment(env: &mut std::collections::HashMap<OsString, OsString
         format!("{}-{name}", ChannelState::data_domain()).into(),
     );
     if let Some(root) = root() {
+        env.insert(
+            "WARP_ISH_OMP_PLAIN_SETTING".into(),
+            root.join("plain-enabled").into_os_string(),
+        );
         let directory = root.join(&name);
         env.insert(
             "WARP_ISH_OMP_ACTIVE".into(),
@@ -50,11 +56,25 @@ pub(crate) fn environment(env: &mut std::collections::HashMap<OsString, OsString
     }
 }
 
-pub(crate) fn pending(pane: &[u8]) -> bool {
+pub(crate) fn pending(pane: &[u8], allow_plain: bool) -> bool {
     let (Ok(pane), Some(root)) = (Uuid::from_slice(pane), root()) else {
         return false;
     };
-    recover(&root.join(pane.simple().to_string()))
+    let directory = root.join(pane.simple().to_string());
+    if !recover(&directory) {
+        return false;
+    }
+    let pending = directory.join("pending");
+    if !allow_plain && plain::is_plain(&pending) {
+        let manual = directory.join("pending.manual");
+        if move_if_absent(&pending, &manual).is_err() && manual.is_file() {
+            // An older manual retry already exists. Never arm this automatic
+            // registration again just because the preference is later enabled.
+            let _ = fs::remove_file(&pending);
+        }
+        return false;
+    }
+    true
 }
 
 fn move_if_absent(from: &Path, to: &Path) -> windows::core::Result<()> {
@@ -73,10 +93,26 @@ fn recover(directory: &Path) -> bool {
     let Ok(entries) = directory.read_dir() else {
         return false;
     };
-    let mut active = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|v| v.to_str()) == Some("active"));
+    let mut active = entries.filter_map(Result::ok).filter_map(|entry| {
+        let path = entry.path();
+        match path.extension()?.to_str()? {
+            "active" => Some(path),
+            "plain" => {
+                // A normal close seals first. An abandoned, unsealed plain
+                // launch has no verified foreground process after a crash.
+                if let Ok(_claim) = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .share_mode(FILE_SHARE_DELETE.0)
+                    .open(&path)
+                {
+                    let _ = fs::remove_file(path);
+                }
+                None
+            }
+            _ => None,
+        }
+    });
     let Some(path) = active.next() else {
         return pending.is_file();
     };
@@ -127,12 +163,14 @@ mod tests {
     }
 }
 
-pub(crate) fn seal_on_quit() {
+pub(crate) fn seal_on_quit(allow_plain: bool) {
     let Some(root) = root() else { return };
     let Ok(entries) = std::fs::read_dir(&root) else {
         return;
     };
     let registration = format!("{}.active", owner().simple());
+    let plain_registration = format!("{}.plain", owner().simple());
+    let processes = OnceLock::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pane) = name.to_str() else { continue };
@@ -143,6 +181,25 @@ pub(crate) fn seal_on_quit() {
             continue;
         }
         let active = entry.path().join(&registration);
+        let ordinary = entry.path().join(&plain_registration);
+        let pending = entry.path().join("pending");
+        if ordinary.is_file() && !active.is_file() {
+            if allow_plain && let Some(record) = plain::capture(&ordinary, pane, Some(&processes)) {
+                plain::publish(&ordinary, &pending, record);
+            } else {
+                let _ = fs::remove_file(&ordinary);
+            }
+        }
+        // A previously restored plain launch is now owned by the synchronous
+        // managed launcher. Capture its current conversation again on clean quit.
+        if plain::is_plain(&active) {
+            if allow_plain && let Some(record) = plain::capture(&active, pane, None) {
+                plain::publish(&active, &pending, record);
+            } else {
+                let _ = fs::remove_file(&active);
+            }
+            continue;
+        }
         if active.is_file()
             && let Err(error) = move_if_absent(&active, &entry.path().join("pending"))
         {

@@ -11,7 +11,7 @@ $implementations = $ast.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -match '^(Get|Invoke|Start|Resume)-WarpIsh.*Omp'
 }, $true)
-if ($implementations.Count -ne 5) { throw 'OMP restore functions missing from packaged shell bootstrap' }
+if ($implementations.Count -ne 6) { throw 'OMP restore functions missing from packaged shell bootstrap' }
 foreach ($implementation in $implementations) { . ([scriptblock]::Create($implementation.Extent.Text)) }
 
 if (!$ScratchRoot) { $ScratchRoot = Join-Path $checkout '.agent/tmp' }

@@ -349,6 +349,7 @@ x11rb.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+same-file = "1.0.6"
 bytemuck.workspace = true
 jsonschema = { workspace = true, default-features = false }
 warp_ish_mcp_transport = { path = "../crates/warp_ish_mcp_transport" }

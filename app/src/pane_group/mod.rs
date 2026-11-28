@@ -1283,7 +1283,7 @@ impl PaneGroup {
                 #[cfg(all(windows, feature = "local_fs"))]
                 let restore_omp = ChannelState::is_windows_warp_ish()
                     && startup_directory.is_some()
-                    && crate::omp_restore::pending(uuid.0.as_slice());
+                    && crate::omp_restore::pending(uuid.0.as_slice(), *GeneralSettings::as_ref(ctx).restore_active_cli_sessions);
                 let (terminal_view, terminal_manager) = PaneGroup::create_session(
                     startup_directory,
                     HashMap::new(),
