@@ -51,6 +51,46 @@ fn omp_matches_blocklist_padding_only_in_windows_warp_ish() {
 }
 
 #[test]
+fn repeated_alternate_screen_resizes_lock_only_the_current_block() {
+    let mut feedback = ScreenResizeFeedback::default();
+    let block = BlockId::new();
+    let time = Instant::now();
+    for alt in [true, false, true] {
+        feedback.grid_changed(&block, alt, time);
+        assert!(!feedback.matches_block(&block));
+    }
+    feedback.grid_changed(&block, false, time);
+    assert!(feedback.matches_block(&block));
+    feedback.interrupt_series();
+    assert!(feedback.matches_block(&block));
+
+    let next_block = BlockId::new();
+    assert!(!feedback.matches_block(&next_block));
+    feedback.grid_changed(&next_block, true, time);
+    assert!(!feedback.matches_block(&next_block));
+}
+
+#[test]
+fn independent_alternate_screen_resizes_do_not_disable_custom_padding() {
+    let mut feedback = ScreenResizeFeedback::default();
+    let block = BlockId::new();
+    let mut time = Instant::now();
+    for alt in [true, false, true, false] {
+        feedback.grid_changed(&block, alt, time);
+        time += Duration::from_secs(2);
+    }
+    assert!(!feedback.matches_block(&block));
+
+    for _ in 0..3 {
+        feedback.grid_changed(&block, true, time);
+        feedback.grid_changed(&block, false, time);
+        // A genuine resize or user input separates these exchanges.
+        feedback.interrupt_series();
+    }
+    assert!(!feedback.matches_block(&block));
+}
+
+#[test]
 fn ordinary_block_selection_moves_to_previous_shell_block() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
