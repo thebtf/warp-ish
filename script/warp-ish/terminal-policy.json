@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "observed_upstream_sha": "1c7fda1191bdfcd727c76b39a2c783a46d080d61",
+  "observed_upstream_sha": "6b5d34ec803dd4957b6c32ade1edb373b72c9237",
   "source_repository": "https://github.com/warpdotdev/warp",
   "stable_tag_pattern": "(?:v?\\d+\\.\\d+\\.\\d+(?:\\+[-.0-9A-Za-z]+)?|v0\\.\\d{4}\\.\\d{2}\\.\\d{2}\\.\\d{2}\\.\\d{2}\\.stable_\\d+)",
   "stable_tag_note": "Syntactic filter for observed Warp stable tags such as v0.2026.06.03.09.49.stable_00 and stable SemVer. All other tags remain in the observation for review. Tag names alone do not establish release provenance or ordering.",

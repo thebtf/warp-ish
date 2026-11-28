@@ -51,6 +51,8 @@ warp-ish использует собственную версию в форма�
 
 ## Дополнительные материалы
 
+Для `0.3.0-rc.1` взята следующая [ревизия Warp master](https://github.com/warpdotdev/warp/commit/6b5d34ec803dd4957b6c32ade1edb373b72c9237). Апстрим изменил три файла встроенного AI SDK, удалённого из warp-ish. После слияния Git подтвердил, что дерево исходников форка совпадает с деревом до слияния.
+
 Версии warp-ish следуют собственному циклу выпусков. Например, `0.2.0-rc.1` добавляет терминальную графику на базе [Warp master `1c7fda1191`](https://github.com/warpdotdev/warp/commit/1c7fda1191bdfcd727c76b39a2c783a46d080d61). Полный upstream SHA и SHA сборки форка записываются в манифест пакета. Отображение Unicode-плейсхолдеров Kitty основано на работе Michel Sciortino. [Исходный PR #16312](https://github.com/warpdotdev/warp/pull/16312)
 
 - [Объявление об открытии исходников](https://www.warp.dev/blog/warp-is-now-open-source).
