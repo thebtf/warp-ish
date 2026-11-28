@@ -346,6 +346,65 @@ fn alt_screen_must_match_blocklist_padding(command: &str, is_windows_warp_ish: b
         })
 }
 
+/// A TUI can borrow the alternate screen to redraw after a resize. If switching
+/// buffers changes the grid, each redraw can cause the next one.
+#[derive(Default)]
+enum ScreenResizeFeedback {
+    #[default]
+    Idle,
+    Alternating {
+        block: BlockId,
+        alt: bool,
+        at: Instant,
+        changes: u8,
+    },
+    MatchBlocklist(BlockId),
+}
+
+const ALT_RESIZE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+impl ScreenResizeFeedback {
+    fn matches_block(&self, block: &BlockId) -> bool {
+        matches!(self, Self::MatchBlocklist(id) if id == block)
+    }
+
+    fn interrupt_series(&mut self) {
+        if matches!(self, Self::Alternating { .. }) {
+            *self = Self::Idle;
+        }
+    }
+
+    fn grid_changed(&mut self, block: &BlockId, alt: bool, now: Instant) {
+        if self.matches_block(block) {
+            return;
+        }
+        let changes = match self {
+            Self::Alternating {
+                block: id,
+                alt: previous,
+                at,
+                changes,
+            } if id == block && *previous != alt && now - *at <= 2 * ALT_RESIZE_RETRY_INTERVAL =>
+            {
+                *changes + 1
+            }
+            _ => 1,
+        };
+        // Complete two round trips before intervening. Latch on the return
+        // to the primary grid so the model, renderer and PTY already agree.
+        *self = if changes >= 4 && !alt {
+            Self::MatchBlocklist(block.clone())
+        } else {
+            Self::Alternating {
+                block: block.clone(),
+                alt,
+                at: now,
+                changes,
+            }
+        };
+    }
+}
+
 pub const AI_CONTROL_PANEL_MARGIN: f32 = 10.;
 
 pub const OVERFLOW_BUTTON_OFFSET_X: f32 = -3.;
@@ -818,16 +877,32 @@ impl SizeUpdateBuilder {
         let input_mode = *InputModeSettings::as_ref(ctx).input_mode.value();
         let model = view.model.lock();
 
-        let new_size = create_size_info(
-            self.new_pane_size_px,
-            &model,
-            view.sessions.as_ref(ctx),
-            ctx.font_cache(),
-            appearance.monospace_font_family(),
-            appearance.monospace_font_size(),
-            appearance.line_height_ratio(),
-            ctx,
-        );
+        let family = appearance.monospace_font_family();
+        let font_size = appearance.monospace_font_size();
+        let line_height = appearance.line_height_ratio();
+        let new_size = if view
+            .screen_resize_feedback
+            .matches_block(model.block_list().active_block().id())
+        {
+            create_size_info_for_blocklist(
+                self.new_pane_size_px,
+                ctx.font_cache(),
+                family,
+                font_size,
+                line_height,
+            )
+        } else {
+            create_size_info(
+                self.new_pane_size_px,
+                &model,
+                view.sessions.as_ref(ctx),
+                ctx.font_cache(),
+                family,
+                font_size,
+                line_height,
+                ctx,
+            )
+        };
 
         let natural_rows = new_size.rows;
         let natural_cols = new_size.columns;
@@ -1484,6 +1559,8 @@ pub struct TerminalView {
     /// guarantee that the [`TerminalView`] is redrawn whenever the
     /// size info changes.
     size_info: Tracked<SizeInfo>,
+    screen_resize_feedback: ScreenResizeFeedback,
+    alt_resize_generation: u64,
 
     /// The input area at the bottom of the viewport.
     input: ViewHandle<Input>,
@@ -1962,6 +2039,8 @@ impl TerminalView {
                     ctx.notify();
                 }
                 TerminalSettingsChangedEvent::AltScreenPadding { .. } => {
+                    me.screen_resize_feedback = ScreenResizeFeedback::Idle;
+                    me.alt_resize_generation = me.alt_resize_generation.wrapping_add(1);
                     if me.model.lock().is_alt_screen_active() {
                         me.refresh_size(ctx);
                     }
@@ -2394,6 +2473,8 @@ impl TerminalView {
             inline_menu_positioner,
             view_handle: ctx.handle(),
             size_info: size_info.into(),
+            screen_resize_feedback: ScreenResizeFeedback::Idle,
+            alt_resize_generation: 0,
             snackbar_header_state: Default::default(),
             colors,
             scroll_position: ScrollState::new(ScrollPosition::FollowsBottomOfMostRecentBlock),
@@ -3639,6 +3720,7 @@ impl TerminalView {
             }
         }
 
+        self.screen_resize_feedback.interrupt_series();
         let bytes = data.into();
         let bytes_vec = bytes.to_vec();
         self.clear_selected_blocks(ctx);
@@ -5480,20 +5562,25 @@ impl TerminalView {
             ModelEvent::TerminalModeSwapped(mode) => {
                 #[cfg(feature = "local_tty")]
                 {
-                    let active_command = self
-                        .model
-                        .lock()
-                        .block_list()
-                        .active_block()
-                        .top_level_command(self.sessions.as_ref(ctx));
+                    self.alt_resize_generation = self.alt_resize_generation.wrapping_add(1);
+                    let (block_id, active_command) = {
+                        let model = self.model.lock();
+                        let block = model.block_list().active_block();
+                        (
+                            block.id().clone(),
+                            block.top_level_command(self.sessions.as_ref(ctx)),
+                        )
+                    };
                     // If we don't know what the top-level command is,
                     // we should still perform the redundant resize.
-                    if active_command.as_deref().is_none_or(|cmd| {
-                        !alt_screen_must_match_blocklist_padding(
-                            cmd,
-                            ChannelState::is_windows_warp_ish(),
-                        )
-                    }) {
+                    if !self.screen_resize_feedback.matches_block(&block_id)
+                        && active_command.as_deref().is_none_or(|cmd| {
+                            !alt_screen_must_match_blocklist_padding(
+                                cmd,
+                                ChannelState::is_windows_warp_ish(),
+                            )
+                        })
+                    {
                         // Since the alt-screen and blocklist have different sizes,
                         // let's make sure to refresh the winsize when switching
                         // back and forth between these modes.
@@ -5507,7 +5594,7 @@ impl TerminalView {
                         {
                             // Redundantly send resizes in case the alt-screens
                             // resize handler was not registered in time.
-                            self.resize_alt_screen_redundantly(ctx);
+                            self.resize_alt_screen_redundantly(block_id, ctx);
                         }
                     }
                 }
@@ -6091,18 +6178,22 @@ impl TerminalView {
     // (1) resizing right after swapping terminal modes, and
     // (2) the alt-screen app registering its resize handler
     #[cfg(feature = "local_tty")]
-    fn resize_alt_screen_redundantly(&mut self, ctx: &mut ViewContext<Self>) {
+    fn resize_alt_screen_redundantly(&mut self, block_id: BlockId, ctx: &mut ViewContext<Self>) {
         use futures_lite::StreamExt;
 
+        let generation = self.alt_resize_generation;
         // Resize twice, half a second apart.
         ctx.spawn_stream_local(
-            async_io::Timer::interval(Duration::from_millis(500)).take(2),
-            |view, _, ctx| {
+            async_io::Timer::interval(ALT_RESIZE_RETRY_INTERVAL).take(2),
+            move |view, _, ctx| {
+                if generation != view.alt_resize_generation {
+                    return;
+                }
                 let model = view.model.lock();
 
-                // If the alt-screen was exited since the timer expired,
-                // there's nothing to do.
-                if !model.is_alt_screen_active() {
+                if !model.is_alt_screen_active()
+                    || model.block_list().active_block().id() != &block_id
+                {
                     return;
                 }
 
@@ -6629,8 +6720,33 @@ impl TerminalView {
             return;
         }
 
-        // Update model with new size info.
-        self.model.lock().resize(size_update);
+        // The ConPTY only sees cell counts. Track actual grid changes at a
+        // fixed pane size and font, including those first observed by layout.
+        {
+            let mut model = self.model.lock();
+            if ChannelState::is_windows_warp_ish() {
+                let metrics_changed = size_update.new_size.cell_width_px != size_update.last_size.cell_width_px
+                    || size_update.new_size.cell_height_px != size_update.last_size.cell_height_px;
+                let pane_resized = size_update.pane_size_changed()
+                    && matches!(size_update.update_reason, SizeUpdateReason::AfterLayout);
+                if metrics_changed || pane_resized {
+                    self.screen_resize_feedback.interrupt_series();
+                } else if !size_update.pane_size_changed()
+                    && size_update.rows_or_columns_changed()
+                    && matches!(
+                        *TerminalSettings::as_ref(ctx).alt_screen_padding,
+                        AltScreenPaddingMode::Custom { .. }
+                    )
+                {
+                    self.screen_resize_feedback.grid_changed(
+                        model.block_list().active_block().id(),
+                        model.is_alt_screen_active(),
+                        Instant::now(),
+                    );
+                }
+            }
+            model.resize(size_update);
+        }
         self.find_model.update(ctx, |find_model, ctx| {
             find_model.rerun_find_on_active_grid(ctx);
         });
