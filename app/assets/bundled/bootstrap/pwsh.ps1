@@ -1130,7 +1130,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
             try {
                 $bytes = [byte[]]::new([int][Math]::Min(65536L, $stream.Length))
                 $read = 0
-                while ($read -lt $bytes.Length -and [Array]::IndexOf($bytes, [byte]10, 0, $read) -lt 0) {
+                while ($read -lt $bytes.Length) {
                     $count = $stream.Read($bytes, $read, $bytes.Length - $read)
                     if (!$count) { break }
                     $read += $count
@@ -1138,6 +1138,13 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 $newline = [Array]::IndexOf($bytes, [byte]10, 0, $read)
                 if ($newline -lt 0) { throw 'The OMP transcript header is incomplete.' }
                 $header = [Text.Encoding]::UTF8.GetString($bytes, 0, $newline) | ConvertFrom-Json -ErrorAction Stop
+                # Current OMP puts a fixed-width title slot before the session header.
+                if ($header.type -ceq 'title') {
+                    $start = $newline + 1
+                    $newline = [Array]::IndexOf($bytes, [byte]10, $start, $read - $start)
+                    if ($newline -lt 0) { throw 'The OMP transcript header is incomplete.' }
+                    $header = [Text.Encoding]::UTF8.GetString($bytes, $start, $newline - $start) | ConvertFrom-Json -ErrorAction Stop
+                }
                 if ($header.type -cne 'session' -or $header.id -cne $Registration.sessionId) {
                     throw 'The saved OMP conversation identity changed.'
                 }

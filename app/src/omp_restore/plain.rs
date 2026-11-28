@@ -123,30 +123,38 @@ pub(super) fn capture(
     if !transcript.is_absolute() || !transcript.extension()?.eq_ignore_ascii_case("jsonl") {
         return None;
     }
-    // The initial OMP header is the authority for the conversation UUID. The
-    // rest of the transcript may be arbitrarily large and is never read here.
-    let mut header = String::new();
-    BufReader::new(fs::File::open(transcript).ok()?.take(65536))
-        .read_line(&mut header)
-        .ok()?;
-    if !header.ends_with('\n') {
-        return None;
-    }
-    #[derive(Deserialize)]
-    struct Header {
-        r#type: String,
-        id: String,
-    }
-    let header: Header = serde_json::from_str(&header).ok()?;
-    if header.r#type != "session"
-        || Uuid::parse_str(&header.id).is_err()
-        || processes.is_some_and(|sys| !live_child(&record, sys))
-    {
+    record.session_id = Some(transcript_id(transcript)?);
+    if processes.is_some_and(|sys| !live_child(&record, sys)) {
         return None;
     }
     record.transcript = Some(transcript.to_owned());
-    record.session_id = Some(header.id);
     Some(record)
+}
+
+// OMP's physical JSONL starts with a session header, optionally preceded by
+// its fixed-width title slot. Read only these two records under one byte cap.
+fn transcript_id(path: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Header {
+        r#type: String,
+        id: Option<String>,
+    }
+    let mut reader = BufReader::new(fs::File::open(path).ok()?.take(65536));
+    let mut line = String::new();
+    let mut next = || -> Option<Header> {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        if !line.ends_with('\n') {
+            return None;
+        }
+        serde_json::from_str(&line).ok()
+    };
+    let mut header = next()?;
+    if header.r#type == "title" {
+        header = next()?;
+    }
+    let id = header.id?;
+    (header.r#type == "session" && Uuid::parse_str(&id).is_ok()).then_some(id)
 }
 
 fn bounded_text(path: &Path) -> Option<String> {
@@ -179,5 +187,27 @@ pub(super) fn publish(source: &Path, pending: &Path, record: Registration) {
             "Could not retain the active OMP launch for pane {}: {error}",
             record.pane
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_session_header_with_or_without_omps_fixed_width_title_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.jsonl");
+        let id = Uuid::new_v4().to_string();
+        let header = serde_json::json!({"type":"session","id":id}).to_string();
+        for title in ["", "a renamed conversation"] {
+            let slot = serde_json::json!({"type":"title","v":1,"title":title,"pad":"   "});
+            fs::write(&path, format!("{slot}\n{header}\n")).unwrap();
+            assert_eq!(transcript_id(&path).as_deref(), Some(id.as_str()));
+        }
+        fs::write(&path, format!("{header}\n")).unwrap();
+        assert_eq!(transcript_id(&path).as_deref(), Some(id.as_str()));
+        fs::write(&path, format!("{{\"type\":\"message\"}}\n{header}\n")).unwrap();
+        assert!(transcript_id(&path).is_none());
     }
 }
