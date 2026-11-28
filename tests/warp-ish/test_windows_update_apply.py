@@ -29,7 +29,7 @@ class WindowsUpdateTests(unittest.TestCase):
 
     def test_transaction(self):
         for case in ["success", "rollback", "busy", "unverified", "interrupted", "corrupt", "restore_staging",
-                     "private_registry", "feed", "disabled_portable", "offline_apply", "headless_recovery",
+                     "private_registry", "feed", "disabled_portable", "offline_apply", "headless_recovery", "corrupt_staging_hint",
                      "handoff_missing", "handoff_invalid"]:
             with self.subTest(case=case):
                 subprocess.run([str(self.fixture), str(self.root / case), case], check=True)

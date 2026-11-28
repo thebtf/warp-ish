@@ -13,6 +13,10 @@ namespace WarpIsh.Updates {
         static int Main(string[] args) {
             return Run(args, Channel);
         }
+        private static void RetryStaging(string channel) {
+            File.Delete(Path.Combine(channel, "candidate.json"));
+            File.Delete(Path.Combine(channel, "last-checked"));
+        }
 
         internal static int Run(string[] args, string channel) {
             return Run(args, channel, (app, profile) => new WindowsHost(app, channel, profile));
@@ -63,9 +67,15 @@ namespace WarpIsh.Updates {
                     string target = recovering == null ? null : recovering.target;
                     if (recovering == null) {
                         if (!File.Exists(pending) || !File.Exists(consent)) return 0;
-                        var candidate = new JavaScriptSerializer().Deserialize<SetupAsset>(File.ReadAllText(pending));
-                        candidate.Validate();
-                        target = candidate.version;
+                        try {
+                            var candidate = new JavaScriptSerializer().Deserialize<SetupAsset>(File.ReadAllText(pending));
+                            if (candidate == null) throw new InvalidDataException("Empty staged release");
+                            candidate.Validate();
+                            target = candidate.version;
+                        } catch (Exception) {
+                            RetryStaging(channel);
+                            throw;
+                        }
                         if (!transaction.RequiresAction(installed, target)) {
                             File.Delete(pending);
                             return 0;
@@ -82,7 +92,14 @@ namespace WarpIsh.Updates {
                             if (!parent.WaitForExit(5000)) return 0;
                         }
                         takeover = true;
-                        result = transaction.Run(installed, target);
+                        try {
+                            result = transaction.Run(installed, target);
+                        } catch (Exception) {
+                            // Before a transaction starts, missing/corrupt media must return to
+                            // background staging. Once Setup has started the journal owns recovery.
+                            if (recovering == null && !File.Exists(journal)) RetryStaging(channel);
+                            throw;
+                        }
                         if (result == "rolled_back" || result == "healthy") File.Delete(pending);
                     }
                     if (result == "rolled_back" || result == "healthy" || result == "busy" || result == "up_to_date") host.StartGui();
