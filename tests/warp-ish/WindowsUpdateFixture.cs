@@ -61,7 +61,30 @@ internal static class Fixture {
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     static extern int RegLoadAppKey(string path, out SafeRegistryHandle handle, int access, int options, int reserved);
 
+    static RegistryKey PrivateHive(string path) {
+        SafeRegistryHandle handle;
+        int error = RegLoadAppKey(path, out handle, 0xF003F, 0, 0);
+        if (error != 0) throw new System.ComponentModel.Win32Exception(error);
+        return RegistryKey.FromHandle(handle);
+    }
+
     static int Main(string[] args) {
+        if (args[0] == "/SP-") {
+            // Only this test binary acts as Setup. Limit all writes to its exact owning fixture.
+            string cache = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            string fixture = Directory.GetParent(cache).FullName;
+            string dest = Path.Combine(fixture, "fixture-install");
+            if (Path.GetFileName(cache) != "private-cache" || !File.Exists(Path.Combine(cache, "fixture-marker"))
+                || !args.Contains("/DIR=" + dest)) return 13;
+            File.WriteAllText(Path.Combine(dest,"warp-ish.exe"), "verified original program");
+            using (var hive = PrivateHive(Path.Combine(cache,"registration.hiv")))
+            using (var key = hive.CreateSubKey(WindowsHost.Uninstall)) {
+                key.SetValue("InstallLocation",dest);
+                key.SetValue("DisplayVersion","0.2.1");
+                key.Flush();
+            }
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--finish-update") {
             File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "opened"), "true");
             return 0;
@@ -191,6 +214,45 @@ internal static class Fixture {
             Directory.CreateDirectory(scratch);
             File.WriteAllText(Path.Combine(scratch, "automatic-updates"), "enabled");
             FixtureHost.Check(Program.Run(new[] {"stage", root, ""}, scratch) == 1 && !File.Exists(Path.Combine(scratch, "candidate.json")));
+        } else if (scenario == "headless_recovery") {
+            string cache = Path.Combine(root,"private-cache"), app = Path.Combine(root,"fixture-install");
+            Directory.CreateDirectory(cache);
+            Directory.CreateDirectory(app);
+            File.WriteAllText(Path.Combine(cache,"fixture-marker"), "yes");
+            string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string sha = ProfileSnapshot.Digest(exe);
+            File.Copy(exe,Path.Combine(cache,sha + ".exe"));
+            string id = Guid.NewGuid().ToString("N");
+            using (var hive = PrivateHive(Path.Combine(cache,"registration.hiv"))) {
+                Func<Environment.SpecialFolder,string> folders = kind => Path.Combine(root, kind.ToString());
+                Func<string,string,WindowsHost> create = (path,name) => new WindowsHost(path,cache,name,hive,folders);
+                var native = create(app,"");
+                string local = Path.Combine(folders(Environment.SpecialFolder.LocalApplicationData),"warpish","WarpIsh","data");
+                Directory.CreateDirectory(local);
+                File.WriteAllText(Path.Combine(local,"warp.sqlite"), "original data");
+                using (var prefs = hive.CreateSubKey(@"Software\Warp.dev\WarpIsh")) prefs.SetValue("palette","blue");
+                native.Snapshot(id);
+                File.WriteAllText(Path.Combine(local,"warp.sqlite"), "changed data");
+                using (var prefs = hive.OpenSubKey(@"Software\Warp.dev\WarpIsh",true)) prefs.SetValue("palette","red");
+                File.WriteAllText(Path.Combine(cache,"installation.path"),app);
+                var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                DurableFile.Write(Path.Combine(cache,"setup-0.2.1.protected"), native.Seal(serializer.Serialize(
+                    new SetupAsset { version="0.2.1",asset_id=1,size=new FileInfo(exe).Length,sha256=sha })));
+                DurableFile.Write(Path.Combine(cache,"transaction.json"), native.Seal(serializer.Serialize(
+                    new Journal {id=id,previous="0.2.1",target="0.3.0",phase="installing"})));
+                FixtureHost.Check(!File.Exists(Path.Combine(app,"warp-ish.exe")) && hive.OpenSubKey(WindowsHost.Uninstall)==null);
+                System.Net.WebRequest.DefaultWebProxy = new System.Net.WebProxy("http://127.0.0.1:1", false);
+                int result = Program.Run(new[] {"recover"}, cache, create);
+                if (result != 0 && File.Exists(Path.Combine(cache,"last-error.txt"))) Console.Error.WriteLine(File.ReadAllText(Path.Combine(cache,"last-error.txt")));
+                FixtureHost.Check(result==0 && File.ReadAllText(Path.Combine(app,"warp-ish.exe"))=="verified original program");
+                FixtureHost.Check(File.ReadAllText(Path.Combine(local,"warp.sqlite"))=="original data");
+                using (var prefs = hive.OpenSubKey(@"Software\Warp.dev\WarpIsh")) FixtureHost.Check((string)prefs.GetValue("palette")=="blue");
+                string recovery = Path.Combine(cache,"recovered-user-data",id);
+                FixtureHost.Check(Directory.GetFiles(recovery,"warp.sqlite",SearchOption.AllDirectories).Length==1);
+                FixtureHost.Check(Directory.GetFiles(recovery,"preferences-*.json").Length==1);
+                FixtureHost.Check(!Directory.Exists(Path.Combine(cache,"backups",id)));
+                FixtureHost.Check(Program.Run(new[] {"recover"},cache,create)==0 && !File.Exists(Path.Combine(cache,"transaction.json")));
+            }
         } else if (scenario == "handoff_missing" || scenario == "handoff_invalid") {
             string cache = Path.Combine(root, "private-cache");
             string install = Path.Combine(root, "fixture-install");

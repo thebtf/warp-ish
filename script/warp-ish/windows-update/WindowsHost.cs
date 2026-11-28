@@ -13,22 +13,29 @@ namespace WarpIsh.Updates {
         private readonly string installation, channel, profile;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly ReleaseFeed feed;
-        internal WindowsHost(string directory, string cache, string profileName) {
+        private readonly RegistryKey user;
+        private readonly Func<Environment.SpecialFolder, string> folderPath;
+        internal WindowsHost(string directory, string cache, string profileName)
+            : this(directory, cache, profileName, Registry.CurrentUser, Environment.GetFolderPath) { }
+        internal WindowsHost(string directory, string cache, string profileName, RegistryKey userHive,
+                Func<Environment.SpecialFolder, string> resolveFolder) {
             installation = directory;
             channel = cache;
             profile = profileName;
             feed = new ReleaseFeed(cache);
+            user = userHive;
+            folderPath = resolveFolder;
             if (profile != "" && !System.Text.RegularExpressions.Regex.IsMatch(profile, @"\A[a-z0-9][a-z0-9-]{0,47}\z"))
                 throw new InvalidDataException("Invalid data profile");
         }
 
         internal const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.warpish.WarpIsh_is1";
 
-        internal static string Installation(string expectedPath, out string version) {
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(Uninstall)) {
+        internal string Installation(out string version) {
+            using (RegistryKey key = user.OpenSubKey(Uninstall)) {
                 if (key == null) throw new InvalidOperationException("No per-user warp-ish installation");
                 string directory = Path.GetFullPath(Convert.ToString(key.GetValue("InstallLocation"))).TrimEnd('\\');
-                if (!String.Equals(directory, Path.GetFullPath(expectedPath).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                if (!String.Equals(directory, Path.GetFullPath(installation).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Installer directory differs from the running application");
                 version = Convert.ToString(key.GetValue("DisplayVersion"));
                 UpdateTransaction.StableVersion(version);
@@ -66,6 +73,15 @@ namespace WarpIsh.Updates {
                 DurableFile.Write(Receipts(release.version), Seal(json.Serialize(release)));
             }
             DurableFile.Write(Path.Combine(channel, "installation.path"), installation);
+            string recovery = Path.Combine(channel, "warp-ish-recover.exe");
+            string current = Path.Combine(installation, "warp-ish-updater.exe");
+            string partial = recovery + ".incomplete";
+            if (File.Exists(partial)) File.Delete(partial);
+            File.Copy(current, partial);
+            using (var temp = new FileStream(partial, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) temp.Flush(true);
+            if (ProfileSnapshot.Digest(partial) != ProfileSnapshot.Digest(current)) throw new IOException("Recovery worker copy changed");
+            if (File.Exists(recovery)) File.Replace(partial, recovery, null);
+            else File.Move(partial, recovery);
             DurableFile.Write(Path.Combine(channel, "candidate.json"), json.Serialize(target));
             DurableFile.Write(checkedFile, target.version);
             // Both the installed and new Setup now have durable verified receipts.
@@ -105,14 +121,14 @@ namespace WarpIsh.Updates {
             return true;
         }
         private IList<string> Roots() {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string local = folderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roaming = folderPath(Environment.SpecialFolder.ApplicationData);
+            string home = folderPath(Environment.SpecialFolder.UserProfile);
             if (String.IsNullOrEmpty(local) || String.IsNullOrEmpty(roaming) || String.IsNullOrEmpty(home))
                 throw new IOException("Cannot locate user profile");
             var roots = new List<string> { Path.Combine(local, "warpish", RegistryName), Path.Combine(roaming, "warpish", RegistryName),
                 Path.Combine(home, ".warp-ish" + (profile == "" ? "" : "-" + profile)) };
-            if (profile != "") roots.Add(Path.Combine(local, "warpish", "WarpIsh"));
+            if (profile != "") roots.Add(Path.Combine(local, "warpish", "WarpIsh", "config"));
             return roots;
         }
         private string SnapshotDir(string id) {
@@ -125,7 +141,7 @@ namespace WarpIsh.Updates {
         public void Snapshot(string id) {
             string snapshot = SnapshotDir(id);
             ProfileSnapshot.Capture(Roots(), snapshot);
-            using (var registry = Registry.CurrentUser.OpenSubKey(@"Software\Warp.dev"))
+            using (var registry = user.OpenSubKey(@"Software\Warp.dev"))
                 RegistrySnapshot.Capture(registry, RegistryName, Path.Combine(snapshot, "preferences.json"));
             string[] receipt = { id, profile, ProfileSnapshot.Digest(Path.Combine(snapshot, "complete")),
                 ProfileSnapshot.Digest(Path.Combine(snapshot, "preferences.json")) };
@@ -136,7 +152,7 @@ namespace WarpIsh.Updates {
             string[] receipt = ReadSnapshot(id);
             string original = receipt[1];
             if (profile != original) {
-                new WindowsHost(installation, channel, original).Restore(id);
+                WithProfile(original).Restore(id);
                 return;
             }
             ProfileSnapshot.Restore(Roots(), snapshot, id);
@@ -151,7 +167,7 @@ namespace WarpIsh.Updates {
             return receipt;
         }
         private void RestoreSettings(string snapshot, string[] receipt) {
-            using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Warp.dev")) {
+            using (var registry = user.CreateSubKey(@"Software\Warp.dev")) {
                 string registryCopy = Path.Combine(snapshot, "preferences.current");
                 RegistrySnapshot.Capture(registry, RegistryName, registryCopy);
                 string digest = ProfileSnapshot.Digest(registryCopy);
@@ -177,9 +193,9 @@ namespace WarpIsh.Updates {
                 Directory.Move(changes, Path.Combine(folder, id));
             }
             ProfileSnapshot.RemoveCopy(snapshot);
-            File.Delete(Path.Combine(channel, "health-" + id));
         }
-        private WindowsHost Probe(string id) { return new WindowsHost(installation, channel, "update-" + id); }
+        private WindowsHost WithProfile(string name) { return new WindowsHost(installation, channel, name, user, folderPath); }
+        private WindowsHost Probe(string id) { return WithProfile("update-" + id); }
         private void PrepareProbe(string id) {
             string snapshot = SnapshotDir(id);
             ReadSnapshot(id);
@@ -191,7 +207,7 @@ namespace WarpIsh.Updates {
                 ProfileSnapshot.CheckParents(roots[i]);
                 if (Directory.Exists(roots[i]) || File.Exists(roots[i])) throw new IOException("Probe profile already exists");
             }
-            using (var existing = Registry.CurrentUser.OpenSubKey(@"Software\Warp.dev\" + probe.RegistryName))
+            using (var existing = user.OpenSubKey(@"Software\Warp.dev\" + probe.RegistryName))
                 if (existing != null) throw new IOException("Probe settings already exist");
             DurableFile.Write(Path.Combine(snapshot, "probe.claim"), Seal("probe|" + id));
             for (int i = 0; i < 3; i++) {
@@ -199,7 +215,7 @@ namespace WarpIsh.Updates {
                 if (ProfileSnapshot.TreeDigest(source) != digests[i]) throw new IOException("Probe source changed");
                 if (Directory.Exists(source)) ProfileSnapshot.CopyTree(source, roots[i]);
             }
-            using (var registry = Registry.CurrentUser.CreateSubKey(@"Software\Warp.dev"))
+            using (var registry = user.CreateSubKey(@"Software\Warp.dev"))
                 RegistrySnapshot.Restore(registry, probe.RegistryName, Path.Combine(snapshot, "preferences.json"));
         }
         private void CleanupProbe(string id) {
@@ -209,7 +225,7 @@ namespace WarpIsh.Updates {
             WindowsHost probe = Probe(id);
             var roots = probe.Roots();
             for (int i = 0; i < 3; i++) ProfileSnapshot.RemoveCopy(roots[i]);
-            using (var registry = Registry.CurrentUser.OpenSubKey(@"Software\Warp.dev", true))
+            using (var registry = user.OpenSubKey(@"Software\Warp.dev", true))
                 if (registry != null) registry.DeleteSubKeyTree(probe.RegistryName, false);
             File.Delete(claim);
         }
@@ -228,32 +244,31 @@ namespace WarpIsh.Updates {
                 }
             }
             string installed;
-            Installation(installation, out installed);
+            Installation(out installed);
             if (installed != version) throw new IOException("Windows did not register the expected version");
         }
-        private Process Launch(string id) {
+        private Process Launch(string id, string version) {
             var config = new ProcessStartInfo(Path.Combine(installation, "warp-ish.exe"), "--finish-update");
             config.UseShellExecute = false;
             config.EnvironmentVariables.Remove("WARP_ISH_UPDATE_HEALTH");
+            config.EnvironmentVariables.Remove("WARP_ISH_EXPECTED_VERSION");
             if (id != null) {
                 config.EnvironmentVariables["WARP_ISH_UPDATE_HEALTH"] = id;
                 config.EnvironmentVariables["WARP_DATA_PROFILE"] = "update-" + id;
+                config.EnvironmentVariables["WARP_ISH_EXPECTED_VERSION"] = version;
                 config.WindowStyle = ProcessWindowStyle.Hidden;
             }
             return Process.Start(config);
         }
-        internal void StartGui() { using (Process process = Launch(null)) { } }
+        internal void StartGui() { using (Process process = Launch(null, null)) { } }
         public bool BootHealthy(string version, string id) {
             PrepareProbe(id);
             try {
-                using (Process process = Launch(id)) {
-                    string ready = Path.Combine(channel, "health-" + id);
+                using (Process process = Launch(id, version)) {
                     try {
-                        for (int i = 0; i < 240; i++) {
-                            if (File.Exists(ready) && File.ReadAllText(ready) == version) return true;
-                            if (process.WaitForExit(500)) return File.Exists(ready) && File.ReadAllText(ready) == version;
-                        }
-                        return false;
+                        // The private GUI confirms the built-in release version, SQLite migrations
+                        // and ConPTY exit code, then exits before any saved panes can open.
+                        return process.WaitForExit(120000) && process.ExitCode == 67;
                     } finally {
                         // This handle belongs only to our disposable profile and its own shell.
                         if (!process.HasExited && (!process.CloseMainWindow() || !process.WaitForExit(3000))) process.Kill();
