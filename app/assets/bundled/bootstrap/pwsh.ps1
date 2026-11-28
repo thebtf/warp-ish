@@ -1200,8 +1200,15 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
             if ([IO.File]::Exists($state.Path)) {
                 $null = Get-WarpIshOmpTranscript $state.Context ($state.Base + '-' + $state.Token)
                 $manual = $env:WARP_ISH_OMP_PENDING + '.manual'
-                if ([IO.File]::Exists($manual)) { [IO.File]::Replace($state.Path, $manual, [System.Management.Automation.Language.NullString]::Value) }
-                else { [IO.File]::Move($state.Path, $manual) }
+                if ([IO.File]::Exists($manual)) {
+                    # ReplaceFile needs write access. First win the race with
+                    # application shutdown while the ordinary launch is leased.
+                    $finished = $state.Path + '.' + $state.Token + '.finished'
+                    [IO.File]::Move($state.Path, $finished)
+                    $state.Lease.Dispose()
+                    try { [IO.File]::Replace($finished, $manual, [System.Management.Automation.Language.NullString]::Value) }
+                    finally { [IO.File]::Delete($finished) }
+                } else { [IO.File]::Move($state.Path, $manual) }
             }
         } finally {
             try { [IO.File]::Delete($state.Path) } finally { $state.Lease.Dispose() }
