@@ -214,6 +214,24 @@ internal static class Fixture {
             Directory.CreateDirectory(scratch);
             File.WriteAllText(Path.Combine(scratch, "automatic-updates"), "enabled");
             FixtureHost.Check(Program.Run(new[] {"stage", root, ""}, scratch) == 1 && !File.Exists(Path.Combine(scratch, "candidate.json")));
+        } else if (scenario == "corrupt_staging_hint") {
+            string cache = Path.Combine(root,"private-cache");
+            Directory.CreateDirectory(cache);
+            using (var hive = PrivateHive(Path.Combine(cache,"registration.hiv"))) {
+                using (var key = hive.CreateSubKey(WindowsHost.Uninstall)) {
+                    key.SetValue("InstallLocation",root);
+                    key.SetValue("DisplayVersion","0.2.1");
+                }
+                Func<string,string,WindowsHost> create = (path,name) => new WindowsHost(path,cache,name,hive,
+                    kind => Path.Combine(root,kind.ToString()));
+                File.WriteAllText(Path.Combine(cache,"candidate.json"),"{broken");
+                File.WriteAllText(Path.Combine(cache,"last-checked"),"0.3.0");
+                File.WriteAllText(Path.Combine(cache,"automatic-updates"),"enabled");
+                File.WriteAllText(Path.Combine(cache,"setup-0.2.1.protected"),"previous receipt");
+                int code = Program.Run(new[] {"apply",root,"","999999",Guid.NewGuid().ToString("N")},cache,create);
+                FixtureHost.Check(code==1 && !File.Exists(Path.Combine(cache,"candidate.json"))
+                    && !File.Exists(Path.Combine(cache,"last-checked")) && File.Exists(Path.Combine(cache,"setup-0.2.1.protected")));
+            }
         } else if (scenario == "headless_recovery") {
             string cache = Path.Combine(root,"private-cache"), app = Path.Combine(root,"fixture-install");
             Directory.CreateDirectory(cache);
