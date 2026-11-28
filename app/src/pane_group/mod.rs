@@ -1280,6 +1280,10 @@ impl PaneGroup {
                         path => (path, None),
                     };
 
+                #[cfg(all(windows, feature = "local_fs"))]
+                let restore_omp = ChannelState::is_windows_warp_ish()
+                    && startup_directory.is_some()
+                    && crate::omp_restore::pending(uuid.0.as_slice(), *GeneralSettings::as_ref(ctx).restore_active_cli_sessions);
                 let (terminal_view, terminal_manager) = PaneGroup::create_session(
                     startup_directory,
                     HashMap::new(),
@@ -1292,6 +1296,10 @@ impl PaneGroup {
                     chosen_shell,
                     ctx,
                 );
+                #[cfg(all(windows, feature = "local_fs"))]
+                if restore_omp {
+                    terminal_view.update(ctx, |view, _| view.request_pending_omp_restore());
+                }
 
                 if let Some(directory) = unavailable_directory {
                     log::warn!(
@@ -3453,6 +3461,7 @@ impl PaneGroup {
 
         #[cfg(all(windows, feature = "local_fs"))]
         if ChannelState::is_windows_warp_ish() {
+            crate::omp_restore::environment(&mut env_vars, terminal_session_uuid);
             let endpoint = crate::local_control::mcp_pipe_endpoint(ctx).unwrap_or_default();
             env_vars.insert(warp_ish_mcp_transport::PIPE_ENV.into(), endpoint.into());
         }

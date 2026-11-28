@@ -72,6 +72,8 @@ mod undo_close;
 mod uri;
 mod user_config;
 #[cfg(all(windows, feature = "local_fs"))]
+mod omp_restore;
+#[cfg(all(windows, feature = "local_fs"))]
 mod warp_import;
 #[cfg(windows)]
 mod windows_update;
@@ -818,6 +820,10 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
 
         let app_state = initialize_app(&launch_mode, timer, startup_toml_parse_error, ctx);
 
+        #[cfg(all(windows, feature = "local_fs"))]
+        if ChannelState::is_windows_warp_ish() {
+            omp_restore::set_enabled(*GeneralSettings::as_ref(ctx).restore_active_cli_sessions);
+        }
         FeatureFlag::UseTantivySearch.set_enabled(true);
 
         launch(ctx, app_state, launch_mode);
@@ -1207,6 +1213,10 @@ pub(crate) fn app_callbacks(
             ctx.dispatch_global_action("root_view:update_quake_mode_state", &update_quake_mode_arg);
         })),
         on_will_terminate: Some(Box::new(move |ctx| {
+            #[cfg(all(windows, feature = "local_fs"))]
+            if ChannelState::is_windows_warp_ish() {
+                omp_restore::seal_on_quit(*GeneralSettings::as_ref(ctx).restore_active_cli_sessions);
+            }
             PersistenceWriter::handle(ctx).update(ctx, |writer, _ctx| {
                 writer.terminate();
             });
@@ -1604,6 +1614,14 @@ fn launch(ctx: &mut warpui::AppContext, app_state: Option<AppState>, launch_mode
                     }
                 });
                 maybe_register_app_as_login_item(ctx);
+                #[cfg(all(windows, feature = "local_fs"))]
+                if ChannelState::is_windows_warp_ish() {
+                    ctx.subscribe_to_model(&GeneralSettings::handle(ctx), |_, event, ctx| {
+                        if matches!(event, GeneralSettingsChangedEvent::RestoreActiveCliSessions { .. }) {
+                            omp_restore::set_enabled(*GeneralSettings::as_ref(ctx).restore_active_cli_sessions);
+                        }
+                    });
+                }
             }
         }
     }

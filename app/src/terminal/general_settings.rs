@@ -37,6 +37,16 @@ define_settings_group!(GeneralSettings, settings: [
         toml_path: "general.restore_session",
         description: "Whether to restore the previous session when Warp starts up.",
     },
+    restore_active_cli_sessions: RestoreActiveCliSessions {
+        type: bool,
+        default: false,
+        supported_platforms: SupportedPlatforms::WINDOWS,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "general.restore_active_cli_sessions",
+        description: "Resume supported active CLI conversations in their original panes after quitting warp-ish. Currently supports OMP in local PowerShell.",
+    },
     add_app_as_login_item: LoginItem {
         type: bool,
         default: true,

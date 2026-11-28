@@ -11980,6 +11980,7 @@ dependencies = [
  "rust-embed 8.7.2",
  "rustc-hash 2.1.1",
  "rustls",
+ "same-file",
  "schemars 1.0.4",
  "secret_redaction",
  "security-framework-sys",

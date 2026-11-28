@@ -1626,6 +1626,8 @@ pub struct TerminalView {
     last_hover_fragment_boundary: Option<WithinModel<FragmentBoundary>>,
 
     is_login_shell_bootstrapped: bool,
+    #[cfg(all(windows, feature = "local_fs"))]
+    pending_omp_restore: bool,
     /// Set when a pending command is submitted to the shell. Cleared on the
     /// next `AfterBlockCompleted`, at which point `Event::PendingCommandCompleted`
     /// is emitted so subscribers know the command has finished.
@@ -2497,6 +2499,8 @@ impl TerminalView {
             highlighted_link: HighlightedLinkOption::default(),
             last_hover_fragment_boundary: None,
             is_login_shell_bootstrapped: false,
+            #[cfg(all(windows, feature = "local_fs"))]
+            pending_omp_restore: false,
             awaiting_pending_command_completion: false,
             pending_command_queue: Default::default(),
             slow_bootstrap_banner,
@@ -6564,8 +6568,31 @@ impl TerminalView {
 
 
 
+    #[cfg(all(windows, feature = "local_fs"))]
+    pub(crate) fn request_pending_omp_restore(&mut self) {
+        self.pending_omp_restore = true;
+    }
+
     /// Executes a command that was submitted by the user and not yet sent to the shell.
     pub fn execute_pending_command(&mut self, _: (), ctx: &mut ViewContext<Self>) {
+        #[cfg(all(windows, feature = "local_fs"))]
+        if self.pending_omp_restore && self.is_login_shell_bootstrapped {
+            self.pending_omp_restore = false;
+            if self.active_session_shell_type(ctx) == Some(ShellType::PowerShell)
+                && self.active_session_path_if_local(ctx).is_some()
+                && !self.has_pending_command_or_awaiting_completion(ctx)
+                && !self.has_active_long_running_command()
+            {
+                self.input.update(ctx, |input, ctx| {
+                    if input.buffer_text(ctx).is_empty() {
+                        input.try_execute_command(
+                            r"& { $resume = Microsoft.PowerShell.Core\Get-Command Resume-WarpIshOmp -CommandType Function -ErrorAction SilentlyContinue; if ($resume.ModuleName -eq 'Warp-Module') { & $resume -Pending } }",
+                            ctx,
+                        );
+                    }
+                });
+            }
+        }
         let had_pending = self.input.read(ctx, |input, _| input.has_pending_command());
         self.input.update(ctx, |input, ctx| {
             input.execute_pending_command(ctx);
