@@ -374,6 +374,17 @@ function Start-Process {
     $env:PATH = $savedPath
     $env:PACKAGE_FIXTURE_MODE = $savedMode
     $env:RUSTUP_TOOLCHAIN = $savedToolchain
-    # Fixture retained for inspection; all writes are under the repository ignored scratch.
-    Write-Output "Fixture: $fixture"
+    if (Test-Path -LiteralPath $fixture) {
+        $owned = (Resolve-Path -LiteralPath $fixture).ProviderPath
+        $scratchRoot = (Resolve-Path -LiteralPath (Join-Path $mainCheckout '.agent/tmp')).ProviderPath
+        if ([IO.Path]::GetDirectoryName($owned) -ne $scratchRoot -or
+            [IO.Path]::GetFileName($owned) -notmatch '^package fixture \[[0-9a-f]{32}\]$' -or
+            ((Get-Item -LiteralPath $owned).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected package fixture path: $owned"
+        }
+        # PowerShell 7 enumerates links without following them. Unlink the test junction first.
+        $links = Get-ChildItem -LiteralPath $owned -Force -Recurse -Attributes ReparsePoint
+        foreach ($link in $links) { Remove-Item -LiteralPath $link.FullName -Force }
+        Remove-Item -LiteralPath $owned -Recurse -Force
+    }
 }

@@ -174,7 +174,7 @@ python -m unittest discover -s tests/warp-ish -p test_maintain.py -v
 
 Кэш обновлений находится в `%LOCALAPPDATA%\warpish\warp-ish-staged-updates`. Временные копии удаляются после завершения операции. Если откат обнаружил изменения пользовательских данных, они остаются в `recovered-user-data\<id>` вместе со списком исходных путей. Последняя ошибка worker записывается в `last-error.txt`.
 
-Если после прерванной установки Windows не может запустить сам терминал, закройте его оставшиеся окна и выполните в PowerShell:
+Если после прерванной установки Windows не может запустить сам терминал, закройте его оставшиеся окна и выполните эту команду в PowerShell.
 
 ```powershell
 $cache = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'warpish\warp-ish-staged-updates'
