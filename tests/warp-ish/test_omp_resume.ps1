@@ -45,6 +45,7 @@ if ($env:WARP_ISH_OMP_ACTIVE -and [IO.File]::Exists($env:WARP_ISH_OMP_ACTIVE)) {
     [IO.File]::WriteAllText($logfile, '{"type":"session"}')
     [IO.File]::WriteAllLines((Join-Path $maps ('apple-' + $env:TERM_SESSION_ID)), @($location,$logfile))
     if ($freeze) { [IO.File]::Move($env:WARP_ISH_OMP_ACTIVE,$env:WARP_ISH_OMP_PENDING) }
+    if ($failedExit) { & $env:ComSpec /d /c 'exit 13' }
     return
 }
 if ($args[2] -ne '--resume' -or $args.Count -ne 4) { throw 'Unexpected resume arguments' }
@@ -89,6 +90,7 @@ try {
     Remove-Item -LiteralPath Env:TMUX_PANE
     $env:WARP_ISH_OMP_ACTIVE = Join-Path $root 'pane.active'
     $env:WARP_ISH_OMP_PENDING = Join-Path $root 'pane.pending'
+    $manualRetry = $env:WARP_ISH_OMP_PENDING + '.manual'
     $freeze = $false
     Start-WarpIshOmp -ProfileName $profileName -RestoreOnReopen
     if ([IO.File]::Exists($env:WARP_ISH_OMP_ACTIVE) -or [IO.File]::Exists($env:WARP_ISH_OMP_PENDING)) { throw 'Ordinary exit armed a restore' }
@@ -97,17 +99,40 @@ try {
     $registration = [IO.File]::ReadAllText($env:WARP_ISH_OMP_PENDING) | ConvertFrom-Json
     $expected = Join-Path $location "managed-$($registration.token).jsonl"
     $freeze = $false
-    Resume-WarpIshOmp -Pending
+    $offline = Join-Path $root 'offline-agent'
+    [IO.Directory]::Move($agent, $offline)
+    try {
+        try { Resume-WarpIshOmp -Pending; throw 'Disconnected profile was accepted' }
+        catch { if ($_.Exception.Message -notlike '*no OMP session*') { throw } }
+        $retained = [IO.File]::ReadAllText($manualRetry) | ConvertFrom-Json
+        if ($retained.token -ne $registration.token) { throw 'Disconnected profile lost its pending launch' }
+    } finally { [IO.Directory]::Move($offline, $agent) }
+    Resume-WarpIshOmp
     if ($launched.Count -ne 3 -or $launched[2] -ne $expected) { throw 'Cold restore used the wrong launch' }
     $count = $calls.Count
     Resume-WarpIshOmp -Pending
     if ($calls.Count -ne $count) { throw 'Cold restore was delivered twice' }
+    $failedExit = $true
+    Start-WarpIshOmp -ProfileName $profileName -RestoreOnReopen
+    $retry = [IO.File]::ReadAllText($manualRetry)
+    if ($LASTEXITCODE -ne 13) { throw 'Nonzero fixture exit was not observed' }
+    # The next automatic bootstrap takes no action; the new shell remains usable.
+    $env:WARP_ISH_OMP_ACTIVE = Join-Path $root 'next-instance.active'
+    $beforeReopen = $calls.Count
+    Resume-WarpIshOmp -Pending
+    if ($calls.Count -ne $beforeReopen -or [IO.File]::Exists($env:WARP_ISH_OMP_PENDING)) { throw 'Failed OMP was rearmed on cold startup' }
+    Resume-WarpIshOmp
+    if ($LASTEXITCODE -ne 13 -or $retry -cne [IO.File]::ReadAllText($manualRetry)) { throw 'Nonzero resume lost the binding' }
+    $failedExit = $false
+    Resume-WarpIshOmp
+    if ([IO.File]::Exists($manualRetry) -or [IO.File]::Exists($env:WARP_ISH_OMP_PENDING)) { throw 'Successful retry stayed armed' }
+    $count = $calls.Count
     $registration.program = Join-Path $root 'other-omp.exe'
     [IO.File]::WriteAllText($env:WARP_ISH_OMP_PENDING, ($registration | ConvertTo-Json -Compress))
     try { Resume-WarpIshOmp -Pending; throw 'Executable replacement accepted' }
     catch { if ($_.Exception.Message -notlike '*executable changed*') { throw } }
     if ($calls.Count -ne $count) { throw 'Unexpected executable received a request' }
-    'PASS: two same-directory panes, cold restore once, normal exit, missing mapping or transcript, different directory, nested terminal, and executable replacement.'
+    'PASS: distinct panes, cold restore once, normal exit, missing transcript, different directory, nested terminal, replaced executable, retry after the profile returns, and native nonzero exit on initial launch and resume.'
 } finally {
     Pop-Location
     foreach ($key in $variables) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }

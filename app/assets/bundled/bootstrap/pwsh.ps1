@@ -1122,13 +1122,14 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
     function Invoke-WarpIshManagedOmp($Context, [string]$ProfileName, [string]$Transcript, $PendingLease, [string]$Token) {
         if (!$env:WARP_ISH_OMP_ACTIVE -or !$env:WARP_ISH_OMP_PENDING) { throw 'Pane restore storage is unavailable.' }
         $active = $env:WARP_ISH_OMP_ACTIVE
+        $manualRetry = $env:WARP_ISH_OMP_PENDING + '.manual'
         $baseId = $env:TERM_SESSION_ID
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($active))
         if ($PendingLease) {
             # Transfer the existing binding atomically. On either side of this
             # rename its old transcript remains valid until OMP changes it.
             $lease = $PendingLease
-            [IO.File]::Move($env:WARP_ISH_OMP_PENDING, $active)
+            [IO.File]::Move($PendingLease.Name, $active)
         } else {
             $Token = [guid]::NewGuid().ToString('N')
             $record = @{ pane = $env:WARP_TERMINAL_SESSION_UUID; token = $Token; cwd = (Get-Location).ProviderPath
@@ -1145,15 +1146,30 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
             } finally { [IO.File]::Delete($temporary) }
         }
         $profileArgs = $Context.ProfileArgs
+        $completed = $false
         try {
             if (!$PendingLease) { [IO.File]::Delete($env:WARP_ISH_OMP_PENDING) }
+            [IO.File]::Delete($manualRetry)
             $env:TERM_SESSION_ID = "$baseId-$Token"
             if ($Transcript) { & $Context.Program @profileArgs --resume $Transcript }
             else { & $Context.Program @profileArgs }
+            $completed = $LASTEXITCODE -eq 0
         } finally {
             $env:TERM_SESSION_ID = $baseId
             # On full application exit warp-ish already moved the active registration.
-            try { [IO.File]::Delete($active) } finally { $lease.Dispose() }
+            try {
+                if ([IO.File]::Exists($active)) {
+                    $canRetry = $false
+                    if (!$completed) {
+                        $canRetry = $null -ne $PendingLease
+                        if (!$canRetry) {
+                            try { $canRetry = [bool](Get-WarpIshOmpTranscript $Context "$baseId-$Token") } catch {}
+                        }
+                    }
+                    if ($canRetry) { [IO.File]::Move($active, $manualRetry) }
+                    else { [IO.File]::Delete($active) }
+                }
+            } finally { $lease.Dispose() }
             $directory = [IO.Path]::GetDirectoryName($active)
             try { [IO.Directory]::Delete($directory, $false) } catch [IO.IOException] {}
         }
@@ -1175,19 +1191,24 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
         [CmdletBinding(DefaultParameterSetName='Manual')]
         param([Parameter(ParameterSetName='Manual')][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ProfileName,
             [Parameter(Mandatory,ParameterSetName='Pending')][switch]$Pending)
-        if (!$Pending) {
+        $pendingPath = $env:WARP_ISH_OMP_PENDING
+        $manualRetry = if ($pendingPath) { $pendingPath + '.manual' }
+        if (!$Pending -and $manualRetry -and ![IO.File]::Exists($pendingPath) -and [IO.File]::Exists($manualRetry)) {
+            $pendingPath = $manualRetry
+        }
+        $hasRegistration = $pendingPath -and [IO.File]::Exists($pendingPath)
+        if (!$Pending -and ($PSBoundParameters.ContainsKey('ProfileName') -or !$hasRegistration)) {
             $context = Get-WarpIshOmpContext $ProfileName
             $transcript = Get-WarpIshOmpTranscript $context $env:TERM_SESSION_ID
             $profileArgs = $context.ProfileArgs
             & $context.Program @profileArgs --resume $transcript
             return
         }
-        $pendingPath = $env:WARP_ISH_OMP_PENDING
-        if (!$pendingPath -or ![IO.File]::Exists($pendingPath)) { return }
+        if (!$hasRegistration) { return }
         # A second shell cannot claim this registration while we hold it.
         # Keep the old file until the new launch owns a durable registration.
         $lease = [IO.File]::Open($pendingPath, 'Open', 'ReadWrite', [IO.FileShare]'Read, Delete')
-        $validated = $false
+        $launchAttempted = $false
         try {
             if ($lease.Length -gt 65536) { throw 'Invalid OMP restore registration.' }
             $reader = [IO.StreamReader]::new($lease, [Text.Encoding]::UTF8, $true, 1024, $true)
@@ -1203,11 +1224,14 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 throw 'The OMP profile directory changed since this pane was saved.'
             }
             $transcript = Get-WarpIshOmpTranscript $context ($env:TERM_SESSION_ID + '-' + $record.token)
-            $validated = $true
+            $launchAttempted = $true
             Invoke-WarpIshManagedOmp $context $record.profile $transcript $lease $record.token
-        } finally {
-            try { if (!$validated) { [IO.File]::Delete($pendingPath) } } finally { $lease.Dispose() }
-        }
+        } catch {
+            if (!$launchAttempted -and $pendingPath -ne $manualRetry -and ![IO.File]::Exists($manualRetry)) {
+                [IO.File]::Move($pendingPath, $manualRetry)
+            }
+            throw
+        } finally { $lease.Dispose() }
     }
 
     Export-ModuleMember -Function clear, Clear-Host, Get-EpochTime, Warp-Finish-Update, Warp-Handle-DistUpgrade, Warp-Run-GeneratorCommand, Warp-Run-GeneratorCommand-NativeCompletion, Warp-Finish-Bootstrap
