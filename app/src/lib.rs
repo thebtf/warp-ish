@@ -304,6 +304,12 @@ impl LaunchMode {
     /// Whether or not to start a crash recovery process (on platforms that support it).
     #[cfg(enable_crash_recovery)]
     pub(crate) fn crash_recovery_enabled(&self) -> bool {
+        // The update worker interprets both validation exit codes and owns recovery.
+        // A renderer watchdog would turn either result into a fresh interactive terminal.
+        #[cfg(windows)]
+        if windows_update::is_private_probe() {
+            return false;
+        }
         matches!(self, LaunchMode::App { .. })
     }
 
