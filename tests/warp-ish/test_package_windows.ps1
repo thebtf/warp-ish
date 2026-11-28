@@ -171,6 +171,10 @@ if ($env:PACKAGE_FIXTURE_MODE -eq 'drift') { Add-Content -LiteralPath Cargo.lock
 exit 0
 '@
     Write-Fixture 'script/warp-ish/package-windows.ps1' (Get-Content -LiteralPath $WrapperSource -Raw)
+    $updaterSource = Join-Path (Split-Path -Parent $WrapperSource) 'windows-update'
+    foreach ($source in Get-ChildItem -LiteralPath $updaterSource -Filter '*.cs' -File) {
+        Write-Fixture ('script/warp-ish/windows-update/' + $source.Name) (Get-Content -LiteralPath $source.FullName -Raw)
+    }
     $prepare = Get-Content -LiteralPath $ResourcePreparerSource -Raw
     # Keep real resource/licensing/allowlist behavior; replace only native schema process.
     $mock = @'
@@ -229,15 +233,19 @@ function Start-Process {
     Assert-That ($record.archive_sha256 -eq (Get-FileHash -LiteralPath (Join-Path $package $record.archive)).Hash.ToLowerInvariant()) 'Archive binding failed'
     Assert-That ($record.manifest_sha256 -eq (Get-FileHash -LiteralPath (Join-Path $package 'manifest.json')).Hash.ToLowerInvariant()) 'Manifest binding failed'
     $manifest = Get-Content -LiteralPath (Join-Path $package 'manifest.json') -Raw | ConvertFrom-Json
-    Assert-That ($manifest.files.Count -eq 14) 'Incorrect complete installer payload count'
+    Assert-That ($manifest.files.Count -eq 15) 'Incorrect complete installer payload count'
     $adapter = Join-Path $package 'app/warp-ish-mcp.exe'
     Assert-That ((Get-Item -LiteralPath $adapter).LinkType -ne 'HardLink') 'Package MCP adapter is not an independent file'
     Assert-That ((Get-Content -LiteralPath $adapter -Raw).Trim() -eq 'fixture MCP adapter') 'Package MCP adapter did not come from its Cargo build'
     $adapterEntry = @($manifest.files | Where-Object path -eq 'warp-ish-mcp.exe')
     Assert-That ($adapterEntry.Count -eq 1 -and $adapterEntry[0].sha256 -eq (Get-FileHash -LiteralPath $adapter).Hash.ToLowerInvariant()) 'MCP adapter manifest binding failed'
+    $updater = Join-Path $package 'app/warp-ish-updater.exe'
+    $updaterEntry = @($manifest.files | Where-Object path -eq 'warp-ish-updater.exe')
+    Assert-That ($updaterEntry.Count -eq 1 -and $updaterEntry[0].sha256 -eq (Get-FileHash -LiteralPath $updater).Hash.ToLowerInvariant()) 'Windows updater manifest binding failed'
     $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $package $record.archive))
     try {
         Assert-That ($null -ne $zip.GetEntry('app/warp-ish-mcp.exe')) 'MCP adapter missing from ZIP'
+        Assert-That ($null -ne $zip.GetEntry('app/warp-ish-updater.exe')) 'Windows updater missing from ZIP'
     } finally { $zip.Dispose() }
     $notices = Get-Content -LiteralPath (Join-Path $package 'app/resources/THIRD_PARTY_LICENSES.txt') -Raw
     $expectedNotices = @(

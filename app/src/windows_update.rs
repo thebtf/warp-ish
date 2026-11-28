@@ -189,22 +189,24 @@ pub(crate) fn arm_probe_deadline() {
 /// windows, executing a user's shell profile, or relaunching a saved process.
 #[cfg(feature = "local_tty")]
 pub(crate) fn finish_private_probe(database_ready: bool) {
-    let Some(id) = probe_id() else { return };
+    if probe_id().is_none() {
+        return;
+    }
     let run = || -> Result<()> {
         anyhow::ensure!(database_ready, "The migrated profile could not be read");
         warp_terminal::local_tty::windows::check_update_shell()?;
-        let cache = channel().context("Could not locate the update channel")?;
         let version =
             ChannelState::app_version().context("Could not read the installed release version")?;
-        fs::write(
-            cache.join(format!("health-{id}")),
-            version.trim_start_matches('v'),
-        )?;
+        anyhow::ensure!(
+            std::env::var("WARP_ISH_EXPECTED_VERSION")? == version.trim_start_matches('v'),
+            "Installed candidate version differs from the staged release"
+        );
         Ok(())
     };
     if let Err(error) = run() {
         log::warn!("Private update validation failed: {error:#}");
         std::process::exit(1);
     }
-    std::process::exit(0);
+    // Reserved success status for the isolated worker-owned process. A normal GUI exit is zero.
+    std::process::exit(67);
 }

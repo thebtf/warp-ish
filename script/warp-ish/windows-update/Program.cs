@@ -15,25 +15,41 @@ namespace WarpIsh.Updates {
         }
 
         internal static int Run(string[] args, string channel) {
-            if (args.Length < 3) return 2;
+            return Run(args, channel, (app, profile) => new WindowsHost(app, channel, profile));
+        }
+        internal static int Run(string[] args, string channel, Func<string, string, WindowsHost> createHost) {
+            bool manual = args.Length == 1 && args[0] == "recover";
+            if (!manual && args.Length < 3) return 2;
             string command = args[0];
-            string app = args[1], profile = args[2];
+            string app = manual ? null : args[1], profile = manual ? "" : args[2];
             string consent = Path.Combine(channel, "automatic-updates");
             string installed = null;
             bool takeover = false;
             WindowsHost host = null;
             string journal = Path.Combine(channel, "transaction.json");
+            if (manual && !File.Exists(journal)) return 0;
             if (!File.Exists(consent) && !File.Exists(journal)) return 0;
             try {
                 ProfileSnapshot.CheckParents(channel);
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                if (manual) app = File.ReadAllText(Path.Combine(channel, "installation.path"));
                 app = Path.GetFullPath(app).TrimEnd('\\');
-                host = new WindowsHost(app, channel, profile);
+                host = createHost(app, profile);
                 using (var channelLock = new FileStream(Path.Combine(channel, "automatic.lock"),
                     FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
                     var transaction = new UpdateTransaction(host, journal);
                     Journal recovering = transaction.Pending();
-                    if (recovering == null) WindowsHost.Installation(app, out installed);
+                    if (manual) {
+                        if (recovering == null) return 0;
+                        using (var lease = new FileStream(Path.Combine(channel, "apply.lock"),
+                                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+                            // A previous Setup can have removed both the executable and its
+                            // registration. The sealed journal is independent of either.
+                            string outcome = transaction.Run(null, null);
+                            return outcome == "recovery_waits_for_exit" ? 3 : 0;
+                        }
+                    }
+                    if (recovering == null) host.Installation(out installed);
                     else installed = recovering.previous; // Authenticated and bound to this installation.
                     if (command == "stage" && args.Length == 3 && recovering == null && File.Exists(consent)) {
                         host.Stage(installed);
