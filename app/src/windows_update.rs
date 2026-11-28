@@ -166,18 +166,19 @@ pub(crate) fn on_primary_start() -> bool {
     false
 }
 
-fn probe_id() -> Option<String> {
-    let id = std::env::var("WARP_ISH_UPDATE_HEALTH").ok()?;
-    (id.len() == 32
+pub(crate) fn is_private_probe() -> bool {
+    let Ok(id) = std::env::var("WARP_ISH_UPDATE_HEALTH") else {
+        return false;
+    };
+    id.len() == 32
         && Uuid::parse_str(&id).is_ok()
-        && std::env::var("WARP_DATA_PROFILE").ok()? == format!("update-{id}")
-        && std::env::args_os().any(|arg| arg == "--finish-update"))
-    .then_some(id)
+        && std::env::var("WARP_DATA_PROFILE").is_ok_and(|profile| profile == format!("update-{id}"))
+        && std::env::args_os().any(|arg| arg == "--finish-update")
 }
 
 /// A worker crash must not strand the private validation copy as a running terminal.
 pub(crate) fn arm_probe_deadline() {
-    if probe_id().is_some() {
+    if is_private_probe() {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(135));
             std::process::exit(1);
@@ -189,7 +190,7 @@ pub(crate) fn arm_probe_deadline() {
 /// windows, executing a user's shell profile, or relaunching a saved process.
 #[cfg(feature = "local_tty")]
 pub(crate) fn finish_private_probe(database_ready: bool) {
-    if probe_id().is_none() {
+    if !is_private_probe() {
         return;
     }
     let run = || -> Result<()> {

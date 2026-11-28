@@ -14,6 +14,34 @@ import sys
 import uuid
 import winreg
 
+def verify_probe_exit(gui, env, expected, fixture):
+    # Keep the original process handle open so its PID cannot be reused during the check.
+    with subprocess.Popen([str(gui), "--finish-update"], env=env) as process:
+        try:
+            actual = process.wait(timeout=150)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+        fixture.require(actual == expected, f"Expected {expected}, got {actual}")
+        check = """
+            $ErrorActionPreference = 'Stop'
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+                $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $env:WARP_PROBE_PID")
+                if ($children.Count -eq 0) { exit 0 }
+                Start-Sleep -Milliseconds 150
+            } while ([DateTime]::UtcNow -lt $deadline)
+            $children | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress
+            exit 1
+        """
+        windows = Path(os.environ["SystemRoot"])
+        powershell = windows / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", check],
+                                env={**os.environ, "WARP_PROBE_PID": str(process.pid)},
+                                capture_output=True, text=True, timeout=30)
+        fixture.require(result.returncode == 0, "Private probe left a process or enumeration failed: "
+                        + (result.stdout or result.stderr).strip())
+
 def known_folder(identifier):
     shell = ctypes.windll.shell32
     result = ctypes.c_wchar_p()
@@ -52,8 +80,7 @@ def probe(gui, version, expected, profile_roots, fixture):
             db.execute("INSERT INTO updater_fixture VALUES (?)", (nonce,))
         env = {**os.environ, "WARP_DATA_PROFILE": profile, "WARP_ISH_UPDATE_HEALTH": nonce,
                "WARP_ISH_EXPECTED_VERSION": version}
-        result = subprocess.run([str(gui), "--finish-update"], env=env, timeout=150, check=False)
-        fixture.require(result.returncode == expected, f"Expected {expected}, got {result.returncode}")
+        verify_probe_exit(gui, env, expected, fixture)
         with closing(sqlite3.connect(data)) as db:
             fixture.require(db.execute("SELECT value FROM updater_fixture").fetchone() == (nonce,),
                             "Original fixture data was lost during migration")
@@ -82,7 +109,8 @@ def main(package):
     probe(gui, "unexpected-release", 1, (home, local, roaming), fixture)
     fixture.require(fixture.fingerprint(selector) == before, "Active import profile changed")
     print(json.dumps({"passed": True, "version": manifest["version"], "migration": True,
-                      "conpty_expected_exit": 37, "probe_exit": 67, "wrong_version_exit": 1}))
+                      "conpty_expected_exit": 37, "probe_exit": 67, "wrong_version_exit": 1,
+                      "no_remaining_children_after_each_probe": True}))
 
 
 if __name__ == "__main__":
