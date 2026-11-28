@@ -1078,7 +1078,142 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
     # bootstrap logic pasted into the PTY and the output of shell startup files.
     Warp-Precmd -status $global:? -code $global:LASTEXITCODE
 
+    function Get-WarpIshOmpContext([string]$ProfileName, [string]$ExpectedProgram) {
+        if ($env:WARP_TERMINAL_SESSION_UUID -notmatch '^[a-f0-9]{32}$' -or
+            $env:TERM_SESSION_ID -notmatch '^[a-zA-Z0-9._-]+$' -or
+            !$env:TERM_SESSION_ID.EndsWith("-" + $env:WARP_TERMINAL_SESSION_UUID)) {
+            throw 'This shell does not have a warp-ish pane identity.'
+        }
+        foreach ($terminalVar in 'ZELLIJ_PANE_ID', 'TMUX_PANE', 'CMUX_SURFACE_ID', 'KITTY_WINDOW_ID', 'WEZTERM_PANE') {
+            if ([Environment]::GetEnvironmentVariable($terminalVar)) {
+                throw "OMP uses $terminalVar for this nested terminal. Open its session picker to choose a conversation."
+            }
+        }
+
+        $omp = (Get-Command -Name omp.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        if ($ExpectedProgram -and $omp -ne $ExpectedProgram) {
+            throw 'The OMP executable changed since this pane was saved.'
+        }
+        $profileArgs = @()
+        if ($ProfileName) { $profileArgs = @('--profile', $ProfileName) }
+        $agentDir = @(& $omp @profileArgs config path)
+        $absolutePath = '^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+\\[^\\/]+)'
+        if ($LASTEXITCODE -ne 0 -or $agentDir.Count -ne 1 -or $agentDir[0] -notmatch $absolutePath) {
+            throw 'OMP did not return its active configuration directory.'
+        }
+        [pscustomobject]@{ Program = $omp; ProfileArgs = $profileArgs; AgentDir = $agentDir[0]; AbsolutePath = $absolutePath }
+    }
+
+    function Get-WarpIshOmpTranscript($Context, [string]$TerminalId) {
+        $breadcrumb = Join-Path (Join-Path $Context.AgentDir 'terminal-sessions') ("apple-" + $TerminalId)
+        if (![IO.File]::Exists($breadcrumb) -or ([IO.FileInfo]$breadcrumb).Length -gt 65536) {
+            throw 'There is no OMP session recorded for this pane and profile.'
+        }
+        $binding = [IO.File]::ReadAllLines($breadcrumb)
+        $location = Get-Location
+        if ($binding.Length -lt 2 -or $binding[0] -notmatch $Context.AbsolutePath -or $binding[1] -notmatch $Context.AbsolutePath -or
+            $location.Provider.Name -ne 'FileSystem' -or [IO.Path]::GetFullPath($binding[0]) -ne $location.ProviderPath -or
+            [IO.Path]::GetExtension($binding[1]) -ne '.jsonl' -or ![IO.File]::Exists($binding[1])) {
+            throw 'The recorded OMP conversation is unavailable in this directory.'
+        }
+        $binding[1]
+    }
+
+    function Invoke-WarpIshManagedOmp($Context, [string]$ProfileName, [string]$Transcript, $PendingLease, [string]$Token) {
+        if (!$env:WARP_ISH_OMP_ACTIVE -or !$env:WARP_ISH_OMP_PENDING) { throw 'Pane restore storage is unavailable.' }
+        $active = $env:WARP_ISH_OMP_ACTIVE
+        $baseId = $env:TERM_SESSION_ID
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($active))
+        if ($PendingLease) {
+            # Transfer the existing binding atomically. On either side of this
+            # rename its old transcript remains valid until OMP changes it.
+            $lease = $PendingLease
+            [IO.File]::Move($env:WARP_ISH_OMP_PENDING, $active)
+        } else {
+            $Token = [guid]::NewGuid().ToString('N')
+            $record = @{ pane = $env:WARP_TERMINAL_SESSION_UUID; token = $Token; cwd = (Get-Location).ProviderPath
+                program = $Context.Program; agentDir = $Context.AgentDir; profile = $ProfileName }
+            $temporary = "$active.$Token.tmp"
+            $lease = $null
+            try {
+                [IO.File]::WriteAllText($temporary, ($record | ConvertTo-Json -Compress))
+                $lease = [IO.File]::Open($temporary, 'Open', 'Read', [IO.FileShare]'Read, Delete')
+                [IO.File]::Move($temporary, $active)
+            } catch {
+                if ($lease) { $lease.Dispose() }
+                throw
+            } finally { [IO.File]::Delete($temporary) }
+        }
+        $profileArgs = $Context.ProfileArgs
+        try {
+            if (!$PendingLease) { [IO.File]::Delete($env:WARP_ISH_OMP_PENDING) }
+            $env:TERM_SESSION_ID = "$baseId-$Token"
+            if ($Transcript) { & $Context.Program @profileArgs --resume $Transcript }
+            else { & $Context.Program @profileArgs }
+        } finally {
+            $env:TERM_SESSION_ID = $baseId
+            # On full application exit warp-ish already moved the active registration.
+            try { [IO.File]::Delete($active) } finally { $lease.Dispose() }
+            $directory = [IO.Path]::GetDirectoryName($active)
+            try { [IO.Directory]::Delete($directory, $false) } catch [IO.IOException] {}
+        }
+    }
+
+    function Start-WarpIshOmp {
+        [CmdletBinding()]
+        param([Parameter(Mandatory)][switch]$RestoreOnReopen,
+            [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ProfileName)
+        if (!$RestoreOnReopen) { throw 'Specify -RestoreOnReopen to opt this launch in.' }
+        if (!$PSBoundParameters.ContainsKey('ProfileName')) {
+            $ProfileName = if ($null -ne $env:OMP_PROFILE) { $env:OMP_PROFILE } else { $env:PI_PROFILE }
+        }
+        $context = Get-WarpIshOmpContext $ProfileName
+        Invoke-WarpIshManagedOmp $context $ProfileName
+    }
+
+    function Resume-WarpIshOmp {
+        [CmdletBinding(DefaultParameterSetName='Manual')]
+        param([Parameter(ParameterSetName='Manual')][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ProfileName,
+            [Parameter(Mandatory,ParameterSetName='Pending')][switch]$Pending)
+        if (!$Pending) {
+            $context = Get-WarpIshOmpContext $ProfileName
+            $transcript = Get-WarpIshOmpTranscript $context $env:TERM_SESSION_ID
+            $profileArgs = $context.ProfileArgs
+            & $context.Program @profileArgs --resume $transcript
+            return
+        }
+        $pendingPath = $env:WARP_ISH_OMP_PENDING
+        if (!$pendingPath -or ![IO.File]::Exists($pendingPath)) { return }
+        # A second shell cannot claim this registration while we hold it.
+        # Keep the old file until the new launch owns a durable registration.
+        $lease = [IO.File]::Open($pendingPath, 'Open', 'ReadWrite', [IO.FileShare]'Read, Delete')
+        $validated = $false
+        try {
+            if ($lease.Length -gt 65536) { throw 'Invalid OMP restore registration.' }
+            $reader = [IO.StreamReader]::new($lease, [Text.Encoding]::UTF8, $true, 1024, $true)
+            try { $record = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+            if ($record.pane -cne $env:WARP_TERMINAL_SESSION_UUID -or $record.token -cnotmatch '^[a-f0-9]{32}$' -or
+                $record.program -isnot [string] -or !$record.program -or $record.agentDir -isnot [string] -or !$record.agentDir -or
+                (Get-Location).Provider.Name -ne 'FileSystem' -or $record.cwd -ne (Get-Location).ProviderPath -or
+                ($record.profile -and $record.profile -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$')) {
+                throw 'The OMP restore registration does not match this pane.'
+            }
+            $context = Get-WarpIshOmpContext $record.profile $record.program
+            if ($record.agentDir -ne $context.AgentDir) {
+                throw 'The OMP profile directory changed since this pane was saved.'
+            }
+            $transcript = Get-WarpIshOmpTranscript $context ($env:TERM_SESSION_ID + '-' + $record.token)
+            $validated = $true
+            Invoke-WarpIshManagedOmp $context $record.profile $transcript $lease $record.token
+        } finally {
+            try { if (!$validated) { [IO.File]::Delete($pendingPath) } } finally { $lease.Dispose() }
+        }
+    }
+
     Export-ModuleMember -Function clear, Clear-Host, Get-EpochTime, Warp-Finish-Update, Warp-Handle-DistUpgrade, Warp-Run-GeneratorCommand, Warp-Run-GeneratorCommand-NativeCompletion, Warp-Finish-Bootstrap
+    if (($PSEdition -eq 'Desktop' -or $IsWindows) -and $env:WARP_FOCUS_URL -like 'warp-ish://session/*') {
+        Export-ModuleMember -Function Resume-WarpIshOmp, Start-WarpIshOmp
+    }
 }
 
 # Finally, get ready to source the user's RC files. This must be done in the global scope (not

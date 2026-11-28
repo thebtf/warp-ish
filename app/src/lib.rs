@@ -72,6 +72,8 @@ mod undo_close;
 mod uri;
 mod user_config;
 #[cfg(all(windows, feature = "local_fs"))]
+mod omp_restore;
+#[cfg(all(windows, feature = "local_fs"))]
 mod warp_import;
 pub mod util;
 mod view_components;
@@ -1197,6 +1199,10 @@ pub(crate) fn app_callbacks(
             ctx.dispatch_global_action("root_view:update_quake_mode_state", &update_quake_mode_arg);
         })),
         on_will_terminate: Some(Box::new(move |ctx| {
+            #[cfg(all(windows, feature = "local_fs"))]
+            if ChannelState::is_windows_warp_ish() {
+                omp_restore::seal_on_quit();
+            }
             PersistenceWriter::handle(ctx).update(ctx, |writer, _ctx| {
                 writer.terminate();
             });
