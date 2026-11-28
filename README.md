@@ -22,7 +22,7 @@ The imported panes start fresh shells. Press Up at a prompt to find your command
 
 - Display images directly in terminal output with Kitty graphics, iTerm2 inline images (OSC 1337), and SIXEL. For example, run `chafa -f sixels photo.png` with Chafa installed. Kitty accepts image data from the program's output stream. This feature ships in `0.2.0`, based on Warp `master @ 1c7fda1191`.
 - Use PowerShell in windows, tabs, and split panes with command and output blocks, multiline input, local completion, search, and themes.
-- Restore your terminal layout and working directories. Restored panes start fresh shells and wait for your commands.
+- Restore your layout and working directories. By default, each pane opens a fresh shell. In `0.3.0-rc.1`, turn on **Restore active CLI sessions on startup** to reopen OMP conversations. Launch `omp` in a local PowerShell pane and quit warp-ish while OMP is still running. On reopening, each pane resumes its own conversation, even when several panes share a directory. [OMP session restore](docs/warp-ish/CLI_RESTORE.md)
 - Run OMP, SSH, Git, and other command-line tools. In `0.2.1`, resizing a pane with OMP running through a PowerShell script also keeps the screen steady. Full-screen editors still receive the new pane dimensions.
 - Let a local agent locate its window, tab group, tab, and pane, open a split or tab, start a peer, and send keys to a specific pane. Enable **Settings → Scripting → Local MCP control**, then open a new pane and configure the client to launch the bundled `warp-ish-mcp.exe` over stdio. It is next to `warp-ish.exe`. [Local MCP guide](docs/warp-ish/LOCAL_MCP.md)
 
@@ -30,6 +30,7 @@ warp-ish leaves out Warp’s built-in AI, account, cloud sync, Drive, sharing, a
 
 ## Update, reinstall, or roll back
 
+- For an installed stable version, **Settings → About → Install stable updates on startup** enables automatic updates. The updater downloads and verifies the new Setup in the background. At the next ordinary launch it backs up the profile, applies the staged update, and checks the new terminal. Updates are off by default.
 - To update or reinstall, close warp-ish and run the desired version’s Setup under the same Windows user. If you use the ZIP, extract the new package into a separate folder. Settings, history, and layout are stored outside the installation folder and survive uninstall.
 - Before updating, back up your profile with warp-ish closed. For the default profile, copy the paths below if present and export the `HKCU\Software\Warp.dev\WarpIsh` registry key if it exists. If you use an imported profile, include its data and the active profile selector. [Profile paths](docs/warp-ish/WORKSPACE_IMPORT.md)
 - To roll back, close the new version, save a separate copy of its data, restore the pre-update backup, and launch the previous version. Check the release notes for version-specific migration or recovery steps.
