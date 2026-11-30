@@ -6,7 +6,7 @@ warp-ish is a local terminal for Windows 11 x64, based on [Warp](https://github.
 
 ## Install and run
 
-1. Download the Windows x64 setup EXE from [GitHub Releases](https://github.com/thebtf/warp-ish/releases) and verify its SHA-256 against the release notes.
+1. Download the Windows x64 setup EXE and its matching `.sha256` file from [warp-ish 0.3.0](https://github.com/thebtf/warp-ish/releases/tag/v0.3.0). Compare the file hash with the checksum before running Setup.
 2. Run Setup. It installs for the current Windows user in `%LOCALAPPDATA%\Programs\warp-ish` by default.
 3. Open **warp-ish** from the Start menu.
 
@@ -20,10 +20,10 @@ The imported panes start fresh shells. Press Up at a prompt to find your command
 
 ## What you can do
 
-- Display images directly in terminal output with Kitty graphics, iTerm2 inline images (OSC 1337), and SIXEL. For example, run `chafa -f sixels photo.png` with Chafa installed. Kitty accepts image data from the program's output stream. This feature ships in `0.2.0`, based on Warp `master @ 1c7fda1191`.
+- Display images directly in terminal output with Kitty graphics, iTerm2 inline images (OSC 1337), and SIXEL. For example, run `chafa -f sixels photo.png` with Chafa installed. Kitty accepts image data from the program's output stream. In 0.3.0, text between and below SIXEL images stays visible when you resize an OMP pane. Repainting a line inside an image clears just the affected cells.
 - Use PowerShell in windows, tabs, and split panes with command and output blocks, multiline input, local completion, search, and themes.
-- Restore your layout and working directories. By default, each pane opens a fresh shell. In `0.3.0-rc.1`, turn on **Restore active CLI sessions on startup** to reopen OMP conversations. Launch `omp` in a local PowerShell pane and quit warp-ish while OMP is still running. On reopening, each pane resumes its own conversation, even when several panes share a directory. [OMP session restore](docs/warp-ish/CLI_RESTORE.md)
-- Run OMP, SSH, Git, and other command-line tools. In `0.2.1`, resizing a pane with OMP running through a PowerShell script also keeps the screen steady. Full-screen editors still receive the new pane dimensions.
+- Restore your layout and working directories. By default, each pane opens a fresh shell. With layout restore enabled, turn on **Restore active CLI sessions on startup** to reopen OMP conversations. Launch `omp` in a local PowerShell pane and quit warp-ish while OMP is still running. On reopening, each pane resumes its own conversation, even when several panes share a directory. [OMP session restore](docs/warp-ish/CLI_RESTORE.md)
+- Run OMP, SSH, Git, and other command-line tools. Resizing a pane with OMP running through a PowerShell script also keeps the screen steady. Full-screen editors still receive the new pane dimensions.
 - Let a local agent locate its window, tab group, tab, and pane, open a split or tab, start a peer, and send keys to a specific pane. Enable **Settings → Scripting → Local MCP control**, then open a new pane and configure the client to launch the bundled `warp-ish-mcp.exe` over stdio. It is next to `warp-ish.exe`. [Local MCP guide](docs/warp-ish/LOCAL_MCP.md)
 
 warp-ish leaves out Warp’s built-in AI, account, cloud sync, Drive, sharing, and telemetry. It stores its terminal data separately from Warp.

@@ -6,7 +6,7 @@ warp-ish 是一款基于 [Warp](https://github.com/warpdotdev/warp) 的本地终
 
 ## 安装和运行
 
-1. 从 [GitHub 发布页面](https://github.com/thebtf/warp-ish/releases) 下载 Windows x64 安装程序，并对照发布说明核对 SHA-256。
+1. 从 [warp-ish 0.3.0 发布页面](https://github.com/thebtf/warp-ish/releases/tag/v0.3.0) 下载 Windows x64 安装程序及对应的 `.sha256` 文件。运行安装程序前，请核对其 SHA-256 校验值。
 2. 运行安装程序。它会为当前 Windows 用户安装 warp-ish，默认路径为 `%LOCALAPPDATA%\Programs\warp-ish`。
 3. 从「开始」菜单打开 **warp-ish**。
 
@@ -20,10 +20,10 @@ warp-ish 是一款基于 [Warp](https://github.com/warpdotdev/warp) 的本地终
 
 ## 主要功能
 
-- 通过 Kitty Graphics、iTerm2 内联图像协议（OSC 1337）或 SIXEL 在终端输出中直接查看图像。例如，安装 Chafa 后，可运行 `chafa -f sixels photo.png`。使用 Kitty 协议时，程序通过输出流传输图像数据。此功能自 `0.2.0` 起提供，该版本基于 Warp 的 `master @ 1c7fda1191`。
+- 通过 Kitty Graphics、iTerm2 内联图像协议（OSC 1337）或 SIXEL 在终端输出中直接查看图像。例如，安装 Chafa 后，可运行 `chafa -f sixels photo.png`。使用 Kitty 协议时，程序通过输出流传输图像数据。在 0.3.0 中，调整 OMP 窗格大小后，SIXEL 图像之间和下方的文字仍然可见。在图像内重绘一行时，只有受影响的单元格会被清除。
 - 在窗口、标签页和分屏窗格中使用 PowerShell。支持命令和输出分块、多行输入、本地补全、搜索和主题。
-- 恢复终端布局和各窗格的工作目录。每个窗格默认打开新的 Shell。自 `0.3.0-rc.1` 起，可开启 **Restore active CLI sessions on startup**。在本地 PowerShell 窗格中运行 `omp`，然后在 OMP 仍在运行时退出 warp-ish。下次打开时，每个窗格都会恢复自己的会话，即使多个窗格使用同一个目录。 [OMP 会话恢复指南](docs/warp-ish/CLI_RESTORE.md)
-- 运行 OMP、SSH、Git 等命令行工具。从 `0.2.1` 起，通过 PowerShell 脚本启动 OMP 时，调整窗格大小后画面也能保持稳定。全屏编辑器仍会收到更新后的窗格尺寸。
+- 恢复终端布局和各窗格的工作目录。每个窗格默认打开新的 Shell。如需在重启后继续 OMP 会话，请启用布局恢复，并开启 **Restore active CLI sessions on startup**。在本地 PowerShell 窗格中运行 `omp`，然后在 OMP 仍在运行时退出 warp-ish。下次打开时，每个窗格都会恢复自己的会话，即使多个窗格使用同一个目录。 [OMP 会话恢复指南](docs/warp-ish/CLI_RESTORE.md)
+- 运行 OMP、SSH、Git 等命令行工具。通过 PowerShell 脚本启动 OMP 时，调整窗格大小后画面也能保持稳定。全屏编辑器仍会收到更新后的窗格尺寸。
 - 本地代理可以定位自己所在的窗口、标签页组、标签页和窗格，新建标签页或分屏，启动独立会话，也可以向指定窗格发送按键。启用 **Settings → Scripting → Local MCP control**，打开新窗格，再将客户端配置为通过 stdio 启动 `warp-ish-mcp.exe`。该程序与 `warp-ish.exe` 放在同一目录。 [本地 MCP 指南](docs/warp-ish/LOCAL_MCP.md)
 
 warp-ish 移除了 Warp 的内置 AI、账号、云同步、Drive、共享和遥测功能。warp-ish 的终端数据与 Warp 分开保存。
