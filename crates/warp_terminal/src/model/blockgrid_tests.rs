@@ -17,6 +17,39 @@ use crate::test_util::{
 };
 
 #[test]
+fn reports_current_cell_size_in_pixels_after_resize() {
+    use pathfinder_geometry::vector::vec2f;
+    use warpui_core::units::IntoPixels;
+
+    let pane = vec2f(640.0, 480.0);
+    let size = |width: f32, height: f32| {
+        SizeInfo::new(
+            pane,
+            width.into_pixels(),
+            height.into_pixels(),
+            0.0.into_pixels(),
+            0.0.into_pixels(),
+        )
+    };
+    let mut grid = BlockGrid::new(
+        size(8.0, 16.0),
+        1000,
+        ChannelEventListener::new_for_test(),
+        ObfuscateSecrets::No,
+        PerformResetGridChecks::default(),
+    );
+    let mut parser = ansi::Processor::new();
+    let mut reply = Vec::new();
+    parser.parse_bytes(&mut grid, b"\x1b[16t", &mut reply);
+    assert_eq!(reply, b"\x1b[6;16;8t");
+
+    grid.resize(size(10.0, 22.0));
+    reply.clear();
+    parser.parse_bytes(&mut grid, b"\x1b[16t", &mut reply);
+    assert_eq!(reply, b"\x1b[6;22;10t");
+}
+
+#[test]
 pub fn test_finish_truncates_grid_basic() {
     let size = SizeInfo::new_without_font_metrics(10, 7);
     let mut block_grid = BlockGrid::new(

@@ -37,6 +37,59 @@ fn sixel_cursor_finishes_on_last_image_row_and_wraps_only_in_right_mode() {
     assert_eq!(grid.grid_handler().cursor_point(), Point::new(1, 4));
 }
 
+#[test]
+fn sixel_redraw_erases_only_the_overwritten_cells() {
+    use pathfinder_geometry::vector::Vector2F;
+
+    let _guard = warp_core::features::FeatureFlag::ITermImages.override_enabled(true);
+    let cases: &[(&[u8], [u8; 4])] = &[
+        (b"\x1b[2;7HR\x1b[6;3HB", [15, 15, 15, 15]), // just outside
+        (b"\x1b[3;9H\x1b[2K", [15, 0, 15, 15]),      // middle row
+        (b"\x1b[2;9H\x1b[2K", [0, 15, 15, 15]),      // anchor row, cursor to its right
+        (b"\x1b[4;4H@", [15, 15, 13, 15]),           // print at one interior cell
+        (b"\x1b[4;4H\x1b[2X", [15, 15, 9, 15]),      // ECH two cells
+        (b"\x1b[3;5H\x1b[K", [15, 3, 15, 15]),       // EL right
+        (b"\x1b[3;5H\x1b[1K", [15, 8, 15, 15]),      // EL left
+        (b"\x1b[3;5H\x1b[J", [15, 3, 0, 0]),         // ED below
+        (b"\x1b[3;5H\x1b[1J", [0, 8, 15, 15]),       // ED above
+        (b"\x1b[2;1H\x1b[J", [0, 0, 0, 0]),          // evict a fully erased placement
+    ];
+    for &(redraw, expected) in cases {
+        let mut grid = mock_blockgrid("0123456789\r\n\r\n\r\n\r\n\r\n\r\n");
+        grid.grid_handler_mut().ansi_handler_state.cell_width = 1;
+        grid.grid_handler_mut().ansi_handler_state.cell_height = 3;
+        grid.grid_handler_mut().ansi_handler_state.cell_size = Vector2F::new(1., 3.);
+        let mut parser = crate::model::ansi::Processor::new();
+        parser.parse_bytes(&mut grid, b"\x1b[2;3H\x1bP9q!4~-!4~\x1b\\", &mut Vec::new());
+        parser.parse_bytes(&mut grid, redraw, &mut Vec::new());
+        let handler = grid.grid_handler();
+        let placements = handler.get_image_ids_in_range(0, 5);
+        if expected == [0; 4] {
+            assert!(placements.is_empty(), "{redraw:?}");
+            continue;
+        }
+        let [placement] = placements.as_slice() else {
+            panic!("expected one SIXEL placement after {redraw:?}");
+        };
+        let regions = handler
+            .get_image_placement_data(placement.image_id, placement.placement_id)
+            .unwrap()
+            .sixel_regions
+            .as_ref()
+            .unwrap();
+        for (row, expected_cells) in expected.into_iter().enumerate() {
+            let mut actual = 0;
+            for col in 0..4 {
+                let center = Vector2F::new(col as f32 + 0.5, row as f32 * 3. + 1.5);
+                if regions.iter().any(|r| r.contains_point(center)) {
+                    actual |= 1 << col;
+                }
+            }
+            assert_eq!(actual, expected_cells, "{redraw:?}, image row {row}");
+        }
+    }
+}
+
 fn has_wide_char_character(blockgrid: &BlockGrid) -> bool {
     let mut point = Point { row: 0, col: 0 };
 

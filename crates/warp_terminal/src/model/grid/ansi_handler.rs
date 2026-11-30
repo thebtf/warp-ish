@@ -14,6 +14,7 @@ use std::{io, mem};
 
 use base64::Engine as _;
 use bounded_vec_deque::BoundedVecDeque;
+use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use rand::Rng;
 use tab_stops::TabStops;
@@ -52,6 +53,8 @@ pub(super) struct State {
     /// Information about cell dimensions.
     pub cell_width: usize,
     pub cell_height: usize,
+    /// Fractional layout metrics used when clearing pixels underneath painted cells.
+    pub cell_size: Vector2F,
 
     /// Mode flags.
     pub mode: TermMode,
@@ -124,6 +127,10 @@ impl State {
         Self {
             cell_width: size_info.cell_width_px.as_f32() as usize,
             cell_height: size_info.cell_height_px.as_f32() as usize,
+            cell_size: Vector2F::new(
+                size_info.cell_width_px.as_f32(),
+                size_info.cell_height_px.as_f32(),
+            ),
             mode: Default::default(),
             tabs,
             cursor_style: Default::default(),
@@ -653,6 +660,11 @@ impl ansi::Handler for GridHandler {
         let start = cursor.point.col;
         let end = min(start + count, self.columns());
 
+        if start < end {
+            let row = self.cursor_point().row;
+            self.erase_sixel_cells(Point::new(row, start), Point::new(row, end - 1));
+        }
+
         // Cleared cells have current background color set.
         let bg = self.grid.cursor().template.bg;
         let cursor_point = self.grid.cursor_point();
@@ -787,11 +799,14 @@ impl ansi::Handler for GridHandler {
                 for cell in &mut row[..] {
                     *cell = bg.into();
                 }
-                end_point.col = usize::MAX;
+                start_point.col = 0;
                 end_point.col = usize::MAX;
             }
         }
 
+        start_point.row = self.cursor_point().row;
+        end_point.row = start_point.row;
+        self.erase_sixel_cells(start_point, end_point);
         self.images.evict_image_ids_between_points_with_type(
             AbsolutePoint::from_point(start_point, self),
             AbsolutePoint::from_point(end_point, self),
@@ -809,6 +824,15 @@ impl ansi::Handler for GridHandler {
 
         match mode {
             ansi::ClearMode::Above => {
+                let cursor = self.cursor_point();
+                let visible_start = self.history_size();
+                if cursor.row > visible_start {
+                    self.erase_sixel_cells(
+                        Point::new(visible_start, 0),
+                        Point::new(cursor.row - 1, usize::MAX),
+                    );
+                }
+                self.erase_sixel_cells(Point::new(cursor.row, 0), cursor);
                 // Clearing above the cursor is guaranteed to clear everything
                 // in scrollback.
                 self.flat_storage.clear();
@@ -836,6 +860,15 @@ impl ansi::Handler for GridHandler {
                 }
             }
             ansi::ClearMode::Below => {
+                let position = self.cursor_point();
+                self.erase_sixel_cells(position, Point::new(position.row, usize::MAX));
+                let end = self.history_size() + num_lines;
+                if position.row + 1 < end {
+                    self.erase_sixel_cells(
+                        Point::new(position.row + 1, 0),
+                        Point::new(end - 1, usize::MAX),
+                    );
+                }
                 let cursor = self.grid.cursor().point;
                 let cursor_point = self.grid.cursor_point();
                 // Reset any wide char pair that straddles the start of the
@@ -852,6 +885,16 @@ impl ansi::Handler for GridHandler {
                 }
             }
             ansi::ClearMode::All => {
+                if num_lines > 0
+                    && (self.ansi_handler_state.is_alt_screen
+                        || self.full_grid_clear_behavior == FullGridClearBehavior::Clear)
+                {
+                    let first = self.history_size();
+                    self.erase_sixel_cells(
+                        Point::new(first, 0),
+                        Point::new(first + num_lines - 1, usize::MAX),
+                    );
+                }
                 if self.ansi_handler_state.is_alt_screen {
                     self.grid.region_mut(..).each(|cell| *cell = bg.into());
                 } else {
@@ -1231,6 +1274,12 @@ impl ansi::Handler for GridHandler {
         let _ = write!(writer, "\x1b[4;{height};{width}t");
     }
 
+    fn cell_size_pixels<W: std::io::Write>(&mut self, writer: &mut W) {
+        let height = self.ansi_handler_state.cell_height;
+        let width = self.ansi_handler_state.cell_width;
+        let _ = write!(writer, "\x1b[6;{height};{width}t");
+    }
+
     fn report_sixel_geometry<W: std::io::Write>(&mut self, writer: &mut W) {
         let width =
             (self.ansi_handler_state.cell_width * self.columns()).min(ansi::sixel::MAX_WIDTH);
@@ -1453,6 +1502,8 @@ impl ansi::Handler for GridHandler {
                 z_index: 0,
                 height_cells,
                 image_size,
+                sixel_regions: (image.placement != InlineImagePlacement::ITerm)
+                    .then(|| vec![RectF::new(Vector2F::default(), image_size)]),
             },
         );
 
@@ -1460,7 +1511,11 @@ impl ansi::Handler for GridHandler {
             image_id,
             placement_id,
             AbsolutePoint::from_point(anchor, self),
-            ImageType::ITerm,
+            if image.placement == InlineImagePlacement::ITerm {
+                ImageType::ITerm
+            } else {
+                ImageType::Sixel
+            },
             self.num_lines_truncated(),
         );
 
@@ -1549,6 +1604,16 @@ impl ansi::Handler for GridHandler {
 
 /// Helper functions for the [`ansi::Handler`] implementation.
 impl GridHandler {
+    fn erase_sixel_cells(&mut self, first: Point, last: Point) {
+        if !self.images.is_empty() {
+            self.images.erase_sixel_cells(
+                AbsolutePoint::from_point(first, self),
+                AbsolutePoint::from_point(last, self),
+                self.ansi_handler_state.cell_size,
+            );
+        }
+    }
+
     /// Advances the cursor by one cell, handling wrapping appropriately.
     fn advance_cursor_by_one_cell(&mut self) {
         let num_cols = self.columns();
@@ -1662,10 +1727,14 @@ impl GridHandler {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) -> &mut Cell {
-        self.images.evict_images_at_point_with_type(
-            AbsolutePoint::from_point(self.cursor_point(), self),
-            &[ImageType::ITerm],
-        );
+        if !self.images.is_empty() {
+            let cursor = self.cursor_point();
+            self.erase_sixel_cells(cursor, cursor);
+            self.images.evict_images_at_point_with_type(
+                AbsolutePoint::from_point(cursor, self),
+                &[ImageType::ITerm],
+            );
+        }
 
         // If the cursor cell is part of a wide character pair, reset the
         // other half so we don't leave an orphaned flag.  The check is
@@ -1976,6 +2045,7 @@ impl GridHandler {
                 z_index: action.placement_data.z_index,
                 height_cells,
                 image_size,
+                sixel_regions: None,
             },
         );
 

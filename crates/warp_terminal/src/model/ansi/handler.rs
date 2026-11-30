@@ -231,6 +231,9 @@ pub trait Handler {
     /// Report text area size in pixels.
     fn text_area_size_pixels<W: io::Write>(&mut self, _: &mut W);
 
+    /// Report the pixel height and width of one text cell.
+    fn cell_size_pixels<W: io::Write>(&mut self, _: &mut W);
+
     /// Reply to a SIXEL graphics geometry query (XTSMGRAPHICS).
     fn report_sixel_geometry<W: io::Write>(&mut self, _: &mut W);
 

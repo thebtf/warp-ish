@@ -196,6 +196,7 @@ fn delete_visible_kitty_placements_preserves_scrollback_virtual_and_iterm_images
                 z_index: 0,
                 height_cells: 1,
                 image_size: Vector2F::new(2., 1.),
+                sixel_regions: None,
             },
         );
         images.place(id, 1, AbsolutePoint { row, col: 0 }, protocol, 0);
@@ -233,6 +234,7 @@ fn replacing_a_placement_moves_it_from_its_previous_cells() {
             z_index: 0,
             height_cells: 1,
             image_size: Vector2F::new(1., 1.),
+            sixel_regions: None,
         },
     );
     for row in [1, 3] {

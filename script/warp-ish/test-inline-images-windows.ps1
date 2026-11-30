@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PackageDir,
-    [ValidateSet('control','kitty','iterm','sixel','kitty-multipart','iterm-multipart','kitty-virtual','kitty-alt','kitty-crop-alt','iterm-alt','sixel-alt','sixel-clip-alt','omp','omp-iterm2','omp-sixel','omp-kitty')]
-    [string[]]$Cases = @('control','kitty','iterm','sixel','kitty-multipart','iterm-multipart','kitty-virtual','kitty-alt','kitty-crop-alt','iterm-alt','sixel-alt','sixel-clip-alt','omp'),
+    [ValidateSet('control','kitty','iterm','sixel','kitty-multipart','iterm-multipart','kitty-virtual','kitty-alt','kitty-crop-alt','iterm-alt','sixel-alt','sixel-clip-alt','omp','omp-iterm2','omp-sixel','omp-kitty','omp-overlap','sixel-redraw','sixel-redraw-main')]
+    [string[]]$Cases = @('control','kitty','iterm','sixel','kitty-multipart','iterm-multipart','kitty-virtual','kitty-alt','kitty-crop-alt','iterm-alt','sixel-alt','sixel-clip-alt','omp','omp-overlap','sixel-redraw','sixel-redraw-main'),
     [string]$OmpExe = (Get-Command omp -CommandType Application | Select-Object -First 1).Source
 )
 $ErrorActionPreference = 'Stop'

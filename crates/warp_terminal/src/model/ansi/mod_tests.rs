@@ -200,6 +200,8 @@ impl Handler for MockHandler {
 
     fn text_area_size_pixels<W: io::Write>(&mut self, _: &mut W) {}
 
+    fn cell_size_pixels<W: io::Write>(&mut self, _: &mut W) {}
+
     fn report_sixel_geometry<W: io::Write>(&mut self, writer: &mut W) {
         writer.write_all(b"\x1b[?2;0;640;480S").unwrap();
     }

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound::Included;
 
 use itertools::Itertools;
+use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 
 use super::grid::grid_handler::{AbsolutePoint, AbsoluteRectangle};
@@ -114,6 +115,57 @@ impl ImageMap {
 
         for (image_id, placement_id) in to_evict {
             self.evict_placement(image_id, placement_id);
+        }
+    }
+
+    /// Erase only the SIXEL pixels covered by the inclusive rectangle of terminal cells.
+    pub(super) fn erase_sixel_cells(
+        &mut self,
+        start: AbsolutePoint,
+        end: AbsolutePoint,
+        cell_size: Vector2F,
+    ) {
+        if start.row > end.row || start.col > end.col || self.is_empty() {
+            return;
+        }
+        let first_anchor = AbsolutePoint {
+            row: start
+                .row
+                .saturating_sub(self.largest_height.saturating_sub(1) as u64),
+            col: 0,
+        };
+        let last_anchor = AbsolutePoint {
+            row: end.row,
+            col: usize::MAX,
+        };
+        let mut empty = Vec::new();
+        for (anchor, placements) in self.image_ids_by_point.range(first_anchor..=last_anchor) {
+            if anchor.col > end.col {
+                continue;
+            }
+            let damage = RectF::from_points(
+                Vector2F::new(
+                    start.col.saturating_sub(anchor.col) as f32,
+                    start.row.saturating_sub(anchor.row) as f32,
+                ) * cell_size,
+                Vector2F::new(
+                    (end.col - anchor.col).saturating_add(1) as f32,
+                    (end.row - anchor.row).saturating_add(1) as f32,
+                ) * cell_size,
+            );
+            for id in placements {
+                if let Some(data) = self.image_placement_data.get_mut(id)
+                    && let Some(regions) = &mut data.sixel_regions
+                {
+                    subtract_damage(regions, damage);
+                    if regions.is_empty() {
+                        empty.push(*id);
+                    }
+                }
+            }
+        }
+        for (image, placement) in empty {
+            self.evict_placement(image, placement);
         }
     }
 
@@ -356,6 +408,7 @@ pub struct AbsoluteImagePlacement {
 pub enum ImageType {
     Kitty,
     ITerm,
+    Sixel,
 }
 
 #[derive(Debug, Clone)]
@@ -395,4 +448,31 @@ pub struct ImagePlacementData {
     pub z_index: i32,
     pub height_cells: usize,
     pub image_size: Vector2F,
+    /// Remaining SIXEL pixels in logical coordinates relative to the placement.
+    pub sixel_regions: Option<Vec<RectF>>,
+}
+
+fn subtract_damage(regions: &mut Vec<RectF>, damage: RectF) {
+    // Splitting a rectangle can append up to four disjoint strips. Only the original
+    // rectangles need testing; the strips already exclude this damage.
+    for index in (0..regions.len()).rev() {
+        let rect = regions[index];
+        let Some(cut) = rect.intersection(damage) else {
+            continue;
+        };
+        regions.swap_remove(index);
+        let strip = |left, top, right, bottom| {
+            RectF::from_points(Vector2F::new(left, top), Vector2F::new(right, bottom))
+        };
+        for remainder in [
+            strip(rect.min_x(), rect.min_y(), rect.max_x(), cut.min_y()),
+            strip(rect.min_x(), cut.max_y(), rect.max_x(), rect.max_y()),
+            strip(rect.min_x(), cut.min_y(), cut.min_x(), cut.max_y()),
+            strip(cut.max_x(), cut.min_y(), rect.max_x(), cut.max_y()),
+        ] {
+            if remainder.width() > 0. && remainder.height() > 0. {
+                regions.push(remainder);
+            }
+        }
+    }
 }

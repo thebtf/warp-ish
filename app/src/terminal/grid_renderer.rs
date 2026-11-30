@@ -1971,12 +1971,20 @@ fn render_image(
             let logical_image_size = image.size().to_f32() / ctx.scene.scale_factor();
 
             let image_origin = grid_origin + glyph_offset;
-            ctx.scene.draw_image(
-                RectF::new(image_origin, logical_image_size),
-                image.clone(),
-                1.,
-                CornerRadius::default(),
-            );
+            let bounds = RectF::new(image_origin, logical_image_size);
+            if let Some(regions) = &image_placement_data.sixel_regions {
+                for region in regions {
+                    let clip = RectF::new(image_origin + region.origin(), region.size());
+                    ctx.scene
+                        .start_layer(warpui::ClipBounds::BoundedByActiveLayerAnd(clip));
+                    ctx.scene
+                        .draw_image(bounds, image.clone(), 1., CornerRadius::default());
+                    ctx.scene.stop_layer();
+                }
+            } else {
+                ctx.scene
+                    .draw_image(bounds, image.clone(), 1., CornerRadius::default());
+            }
         }
         Image::Animated(_) => {
             log::warn!("Image should be static");

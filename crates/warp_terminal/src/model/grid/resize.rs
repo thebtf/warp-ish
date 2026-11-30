@@ -1,6 +1,7 @@
 // The code in this file is adapted from the alacritty_terminal crate under the
 // Apache license; see: crates/warp_terminal/src/model/LICENSE-ALACRITTY.
 
+use pathfinder_geometry::vector::Vector2F;
 use string_offset::ByteOffset;
 use warp_errors::report_error;
 
@@ -15,6 +16,8 @@ impl GridHandler {
     pub fn resize(&mut self, size: SizeInfo) {
         self.ansi_handler_state.cell_width = size.cell_width_px.as_f32() as usize;
         self.ansi_handler_state.cell_height = size.cell_height_px.as_f32() as usize;
+        self.ansi_handler_state.cell_size =
+            Vector2F::new(size.cell_width_px.as_f32(), size.cell_height_px.as_f32());
 
         let old_cols = self.columns();
         let old_rows = self.visible_rows();

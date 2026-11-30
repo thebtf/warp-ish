@@ -639,6 +639,10 @@ impl ansi::Handler for AltScreen {
         self.ansi_handler().text_area_size_pixels(writer);
     }
 
+    fn cell_size_pixels<W: io::Write>(&mut self, writer: &mut W) {
+        self.ansi_handler().cell_size_pixels(writer);
+    }
+
     fn report_sixel_geometry<W: io::Write>(&mut self, writer: &mut W) {
         self.ansi_handler().report_sixel_geometry(writer);
     }

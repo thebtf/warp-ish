@@ -3544,6 +3544,10 @@ impl ansi::Handler for BlockList {
         delegate!(self.text_area_size_pixels(writer));
     }
 
+    fn cell_size_pixels<W: io::Write>(&mut self, writer: &mut W) {
+        delegate!(self.cell_size_pixels(writer));
+    }
+
     fn report_sixel_geometry<W: io::Write>(&mut self, writer: &mut W) {
         delegate!(self.report_sixel_geometry(writer));
     }

@@ -29,6 +29,9 @@ def load(file):
     return module
 
 
+overlap = load(HERE.with_name("inline-image-overlap.py"))
+
+
 def pattern():
     im = Image.new("RGB", SIZE, COLORS[0])
     half_w, half_h = SIZE[0] // 2, SIZE[1] // 2
@@ -111,6 +114,10 @@ def emit(kind, scratch, alt):
         done = wt.DWORD()
         if not k.WriteFile(out, data, len(data), ct.byref(done), None) or done.value != len(data):
             raise ct.WinError(ct.get_last_error())
+
+    if kind in overlap.REDRAW_CASES:
+        overlap.emit_redraw(kind, scratch, write)
+        return
 
     if alt:
         write(b"\x1b[?1049h\x1b[2J\x1b[4;4H")
@@ -269,7 +276,7 @@ def inspect(hwnd, evidence, name, wanted, timeout=3, matcher=find_pattern):
         time.sleep(0.25)
 
 
-def session(scratch):
+def session(scratch, check_overlap=False):
     pid = str(uuid4())
     when = "2026-11-25T00:00:00.000Z"
     encoded = base64.b64encode(pattern()).decode()
@@ -297,6 +304,8 @@ def session(scratch):
             cost=dict(input=0, output=0, cacheRead=0, cacheWrite=0, total=0),
         ),
     )
+    if check_overlap:
+        entry["content"] = overlap.message_content()
     user_entry = dict(
         role="user", timestamp=1795564800000, content=[dict(type="text", text="Show the fixture image.")]
     )
@@ -388,9 +397,10 @@ def run_case(fixture, native, package, omp, work, evidence, seed, folders, case)
                 PI_BUILD_URL="http://127.0.0.1:9",
                 PI_GRAMMARS_URL="http://127.0.0.1:9",
             )
-            if kind != "omp":
+            if kind not in ("omp", "omp-overlap"):
                 env["PI_FORCE_IMAGE_PROTOCOL"] = kind.removeprefix("omp-")
-            cmd = f"& {quoted(omp)} --session {quoted(session(scratch))} --no-extensions --no-tools --no-skills --no-context-files --no-title"
+            saved = session(scratch, check_overlap=kind == "omp-overlap")
+            cmd = f"& {quoted(omp)} --session {quoted(saved)} --no-extensions --no-tools --no-skills --no-context-files --no-title"
         else:
             cmd = f"& {quoted(sys.executable)} -I -B {quoted(HERE)} --emit {kind} {quoted(scratch)} " + (
                 "alt" if alt else "main"
@@ -421,7 +431,13 @@ def run_case(fixture, native, package, omp, work, evidence, seed, folders, case)
             time.sleep(3)
         else:
             fixture.await_result(lambda: (scratch / "drawn").exists(), "child marker", 35)
+        if kind in overlap.REDRAW_CASES:
+            return overlap.inspect_redraw(kind, hwnd, scratch, evidence, fixture.await_result, capture_window, mask)
         matcher = {"sixel-clip": find_clipped_pattern, "kitty-crop": find_kitty_crops}.get(kind, find_pattern)
+        if kind == "omp-overlap":
+            # Fit both images and the three text sentinels in the capture.
+            native.require(native.user.SetWindowPos(native.wt.HWND(hwnd), None, 0, 0, 1400, 2200, 0x16))
+            matcher = lambda frame: overlap.measure_text_and_images(frame, mask)
         result["first"] = inspect(hwnd, evidence, case + "-first", True, 5, matcher)
         if omp_case:
             data = log.read_bytes()
@@ -435,6 +451,9 @@ def run_case(fixture, native, package, omp, work, evidence, seed, folders, case)
         if result["first"]["matches"]:
             window_resize(native, hwnd, height_only=kind == "sixel-clip")
             result["resize"] = inspect(hwnd, evidence, case + "-resized", True, matcher=matcher)
+            if kind == "omp-overlap":
+                window_resize(native, hwnd, height_only=True)
+                result["height_resize"] = inspect(hwnd, evidence, case + "-height", True, matcher=matcher)
         if not omp_case:
             (scratch / "advance").touch()
             fixture.await_result(lambda: (scratch / "finished").exists(), "writer exit", 8)
@@ -475,10 +494,14 @@ def main(args):
         fixture.remove_fixture(work)
 
     def passed(item):
+        if item["case"] in overlap.REDRAW_CASES:
+            return item.get("passed", False)
         output = item.get("omp")
         return (
             item.get("first", {}).get("matches")
             and item.get("resize", {}).get("matches")
+            and ("height_resize" not in item or item["height_resize"]["matches"])
+            and (item["case"] != "omp-overlap" or output and output["sixel"])
             and ("offscreen" not in item or not item["offscreen"]["matches"])
             and ("scroll_back" not in item or item["scroll_back"]["matches"])
             and (
